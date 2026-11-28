@@ -14,12 +14,14 @@ const report = [];
 
 async function mock(page) {
     await page.addInitScript(fixture => {
-        window.queueTest = { requests: [], entries: [], results: [], nextMode: 'success', active: null, live: 0, maxLive: 0, histories: {} };
+        window.queueTest = { requests: [], entries: [], results: [], nextMode: 'success', nextHoldResponse: false, active: null, live: 0, maxLive: 0, histories: {} };
         const original = window.fetch;
         window.fetch = async (url, options) => {
             if (String(url).endsWith('/models')) return Response.json({ providers: [{ id: 'mock', models: ['mock-model'] }] });
             if (!String(url).endsWith('/stream')) return original(url, options);
-            const payload = JSON.parse(options.body), mode = queueTest.nextMode; queueTest.nextMode = 'success';
+            const payload = JSON.parse(options.body), mode = queueTest.nextMode;
+            const holdResponse = queueTest.nextHoldResponse;
+            queueTest.nextMode = 'success'; queueTest.nextHoldResponse = false;
             const record = { payload, url: String(url), previous: [...(queueTest.histories[payload.id] || [])] };
             queueTest.requests.push(record);
             queueTest.live++; queueTest.maxLive = Math.max(queueTest.maxLive, queueTest.live);
@@ -33,9 +35,14 @@ async function mock(page) {
             const encoder = new TextEncoder();
             return new Response(new ReadableStream({ start(controller) {
                 const emit = event => { if (!entry.closed) controller.enqueue(encoder.encode('data: ' + JSON.stringify(event) + '\n\n')); };
-                emit({ type: 'delta', content: answer.slice(0, 5) });
-                entry.finish = () => {
+                entry.respond = () => {
+                    if (entry.closed || entry.responded) return;
+                    entry.responded = true;
+                    emit({ type: 'delta', content: answer.slice(0, 5) });
+                };
+                entry.finish = (skipFirst = false) => {
                     if (entry.closed) return;
+                    if (!skipFirst) entry.respond();
                     if (mode === 'error') emit({ type: 'error', message: '模拟队列请求失败' });
                     else {
                         emit({ type: 'delta', content: answer.slice(5) }); emit({ type: 'done' });
@@ -43,6 +50,7 @@ async function mock(page) {
                     }
                     entry.closed = true; end(); controller.close();
                 };
+                if (!holdResponse) entry.respond();
                 options.signal.addEventListener('abort', () => {
                     end(); entry.aborted = true;
                     if (!entry.ignoreAbort && !entry.closed) { entry.closed = true; controller.error(new DOMException('Aborted', 'AbortError')); }
@@ -71,6 +79,10 @@ const rows = page => page.locator('[data-queue-item]');
 async function show(page) { if (await page.locator('#aiChatWindow').evaluate(node => node.hidden)) await page.locator('#toggleAiChat').click(); }
 async function hide(page) { if (!await page.locator('#aiChatWindow').evaluate(node => node.hidden)) await page.locator('#aiChatClose').click(); }
 async function submit(page, text) { await show(page); await page.locator('#aiChatInput').fill(text); await page.locator('#aiChatInput').press('Enter'); }
+async function respond(page) {
+    await page.waitForFunction(() => queueTest.active && !queueTest.active.closed);
+    await page.evaluate(() => queueTest.active.respond());
+}
 async function finish(page, next = false) {
     await page.waitForFunction(() => queueTest.active && !queueTest.active.closed);
     const before = await requests(page); await page.evaluate(() => queueTest.active.finish());
@@ -971,6 +983,7 @@ async function main() {
             assert.equal(await page.locator('#aiChatInput').inputValue(), '保留大浮窗草稿');
             assert.equal(await page.locator('#aiChatQuoteChip').evaluate(node => node.hidden), false);
             await hide(page); await quickSelection(page);
+            assert.equal(await page.locator('[data-toast-key^="ai-request-status-live-"]').count(), 0);
             await page.locator('#aiSelectionQuickInput').fill('快捷排队提问');
             await page.locator('#aiSelectionQuickSend').click(); await waitPending(page, 1);
             assert.equal(await requests(page), quickStart + 1);
@@ -1007,12 +1020,16 @@ async function main() {
             });
             await hide(page);
             const beforeQuickAutoOpen = await requests(page);
+            await page.evaluate(() => { queueTest.nextHoldResponse = true; });
             await quickSelection(page); await page.locator('#aiSelectionQuickInput').fill('后台快捷提问自动展开');
             await page.locator('#aiSelectionQuickInput').press('Enter'); await waitRequests(page, beforeQuickAutoOpen + 1);
             assert.equal(await page.locator('#aiChatWindow').evaluate(node => node.hidden), true);
             await page.locator('#video').focus();
             const quickAutoFocus = await page.evaluate(() => document.activeElement.id);
             await watchVideoPause(page);
+            await respond(page);
+            await page.locator('#aiChatWindow').waitFor({ state: 'visible' });
+            assert.match(await quickMessages.locator('.ai-chat-msg-ai').last().textContent(), /这是一次完/);
             await finish(page);
             assert.equal(await page.locator('#aiChatWindow').evaluate(node => node.hidden), false);
             assert.equal(await quickMessages.locator('.ai-chat-msg-ai').last().evaluate(reply => {
@@ -1023,7 +1040,7 @@ async function main() {
             assert.equal(await page.evaluate(() => document.activeElement.id), quickAutoFocus);
             assert.deepEqual(await restoreVideoPause(page), { calls: 1, paused: true });
             await background(page, false);
-            checks.push('quick ask uses background queue notices; success-only auto-open reveals the latest reply, pauses playback and preserves focus');
+            checks.push('quick ask opens on the first visible delta before completion, pauses playback, renders the chunk and preserves focus');
 
             await fresh(page); await page.locator('#aiChatInput').fill('');
             await submit(page, '第一条普通问答'); const first = await requests(page); await waitRequests(page, first);
@@ -1270,7 +1287,30 @@ async function main() {
 
             await fresh(page); await background(page, false); await hide(page);
             await page.clock.install();
+            const beforeLiveToast = await requests(page);
+            await page.evaluate(() => { queueTest.nextHoldResponse = true; });
+            await selection(page, '#aiSelectionLookup'); await waitRequests(page, beforeLiveToast + 1);
+            assert.equal(await page.locator('[data-toast-key^="ai-request-status-live-"]').count(), 0);
+            await respond(page);
+            const liveToast = page.locator('[data-toast-key^="ai-request-status-live-"]');
+            await page.clock.runFor(250);
+            await liveToast.waitFor({ state: 'visible' });
+            assert.match(await liveToast.textContent(), /正在回答：查词「submitted」/);
+            assert.match(await liveToast.textContent(), /点击查看实时回答/);
+            assert.match(await page.locator('.ai-chat-msg-ai').last().textContent(), /这是一次完/);
+            await page.clock.fastForward(6500);
+            assert.equal(await liveToast.isVisible(), true);
+            await watchVideoPause(page);
+            await liveToast.locator('button').click();
+            assert.deepEqual(await restoreVideoPause(page), { calls: 1, paused: true });
+            assert.equal(await page.locator('#aiChatWindow').evaluate(node => node.hidden), false);
+            assert.equal(await liveToast.count(), 0);
+            await finish(page);
+            checks.push('live response toast appears on the first delta, stays while generating, and clicking it pauses playback and opens the rendered reply');
+
+            await fresh(page); await background(page, false); await hide(page);
             await selection(page, '#aiSelectionLookup'); await finish(page);
+            assert.equal(await page.locator('[data-toast-key^="ai-request-status-live-"]').count(), 0);
             const notice = page.locator('.ai-result-toast-open').last();
             await page.clock.runFor(250);
             await page.waitForFunction(() => getComputedStyle(document.querySelector('.ai-result-toast')).opacity === '1');
@@ -1345,11 +1385,18 @@ async function main() {
             checks.push('disabled background resets auto-open; old checked-disabled settings load unchecked and stay off when re-enabled');
 
             await background(page, true); await fresh(page); await hide(page);
-            await selection(page, '#aiSelectionLookup'); await selection(page, '#aiSelectionAnalyze'); await waitPending(page, 1);
+            const beforeAutoOpen = await requests(page);
+            await page.evaluate(() => { queueTest.nextHoldResponse = true; });
+            await selection(page, '#aiSelectionLookup'); await waitRequests(page, beforeAutoOpen + 1);
+            await selection(page, '#aiSelectionAnalyze'); await waitPending(page, 1);
             assert.equal(await page.locator('#aiChatWindow').evaluate(node => node.hidden), true);
             await page.locator('#video').focus();
             const focusBefore = await page.evaluate(() => document.activeElement.id);
             await watchVideoPause(page);
+            await respond(page);
+            await page.locator('#aiChatWindow').waitFor({ state: 'visible' });
+            assert.match(await page.locator('.ai-chat-msg-ai').last().textContent(), /这是一次完/);
+            assert.deepEqual(await page.evaluate(() => ({ calls: window.__svpVideoPauseCount, paused: document.querySelector('#video').paused })), { calls: 1, paused: true });
             await finish(page, true);
             assert.equal(await page.locator('#aiChatWindow').evaluate(node => node.hidden), false);
             assert.equal(await page.evaluate(() => document.activeElement.id), focusBefore);
@@ -1357,17 +1404,33 @@ async function main() {
             assert.equal(await page.locator('.ai-result-toast-open').count(), 0);
             assert.equal(await page.locator('#toggleAiChat').evaluate(node => node.classList.contains('ai-chat-unread')), false);
             await finish(page);
-            checks.push('auto-open pauses an active video, preserves focus, consumes unread state, and allows queued analysis to continue');
+            checks.push('auto-open runs on the first visible delta before completion, pauses once, preserves focus and allows queued analysis to continue');
 
-            await fresh(page); await hide(page); await selection(page, '#aiSelectionLookup');
-            await watchVideoPause(page, true); await finish(page);
+            await fresh(page); await hide(page);
+            await page.evaluate(() => { queueTest.nextHoldResponse = true; });
+            await selection(page, '#aiSelectionLookup');
+            await watchVideoPause(page, true); await respond(page); await finish(page);
             assert.equal(await page.locator('#aiChatWindow').evaluate(node => node.hidden), false);
             assert.deepEqual(await restoreVideoPause(page), { calls: 0, paused: true });
-            checks.push('auto-open keeps already-paused playback unchanged');
+            checks.push('early auto-open keeps already-paused playback unchanged');
 
-            await fresh(page); await page.evaluate(() => { queueTest.nextMode = 'error'; });
+            await fresh(page);
+            await page.evaluate(() => { queueTest.nextMode = 'error'; queueTest.nextHoldResponse = true; });
             await hide(page); await selection(page, '#aiSelectionLookup');
-            await watchVideoPause(page); await finish(page);
+            await watchVideoPause(page); await respond(page);
+            await page.locator('#aiChatWindow').waitFor({ state: 'visible' });
+            await finish(page);
+            assert.deepEqual(await restoreVideoPause(page), { calls: 1, paused: true });
+            assert.equal(await page.locator('#aiChatWindow').evaluate(node => node.hidden), false);
+            assert.equal(await page.locator('#toggleAiChat').evaluate(node => node.classList.contains('ai-chat-unread-error')), false);
+            assert.equal(await page.locator('.ai-result-toast-open').count(), 0);
+            checks.push('an error after visible output keeps the early-opened window visible and playback paused');
+
+            await fresh(page);
+            await page.evaluate(() => { queueTest.nextMode = 'error'; queueTest.nextHoldResponse = true; });
+            await hide(page); await selection(page, '#aiSelectionLookup');
+            await watchVideoPause(page);
+            await page.evaluate(() => queueTest.active.finish(true)); await idle(page);
             assert.deepEqual(await restoreVideoPause(page), { calls: 0, paused: false });
             assert.equal(await page.locator('#aiChatWindow').evaluate(node => node.hidden), true);
             assert.equal(await page.locator('#toggleAiChat').evaluate(node => node.classList.contains('ai-chat-unread-error')), true);
@@ -1376,21 +1439,55 @@ async function main() {
             assert.deepEqual(await restoreVideoPause(page), { calls: 0, paused: false });
             assert.equal(await page.locator('#aiChatWindow').evaluate(node => node.hidden), false);
             assert.equal(await page.locator('#toggleAiChat').evaluate(node => node.classList.contains('ai-chat-unread-error')), false);
-            checks.push('failure stays hidden with a clickable error notice even when auto-open is enabled');
+            checks.push('an error before visible output stays hidden with a clickable error notice and never pauses playback');
 
-            await fresh(page); await hide(page); await selection(page, '#aiSelectionLookup');
+            await fresh(page); await background(page, true); await hide(page);
+            await page.evaluate(() => { queueTest.nextHoldResponse = true; });
+            await selection(page, '#aiSelectionLookup');
             await background(page, false); await hide(page);
-            await watchVideoPause(page); await finish(page);
+            await watchVideoPause(page); await respond(page);
+            await page.locator('[data-toast-key^="ai-request-status-live-"]').waitFor({ state: 'attached' });
             assert.deepEqual(await restoreVideoPause(page), { calls: 0, paused: false });
             assert.equal(await page.locator('#aiChatWindow').evaluate(node => node.hidden), true);
-            checks.push('turning auto-open off during generation takes effect at completion');
+            await finish(page);
+            assert.equal(await page.locator('#aiChatWindow').evaluate(node => node.hidden), true);
+            checks.push('turning auto-open off before the first visible delta selects the live toast instead of opening');
 
-            await fresh(page); await background(page, true); await hide(page); await selection(page, '#aiSelectionLookup');
+            await fresh(page); await background(page, true); await hide(page);
+            await selection(page, '#aiSelectionLookup');
+            await page.locator('#aiChatWindow').waitFor({ state: 'visible' });
+            await page.locator('#aiChatStop').click(); await idle(page);
+            assert.equal(await page.locator('#aiChatWindow').evaluate(node => node.hidden), false);
+            assert.equal(await page.locator('.ai-result-toast-open').count(), 0);
+            checks.push('stopping after visible output keeps the early-opened window visible');
+
+            await fresh(page); await background(page, true); await hide(page);
+            await selection(page, '#aiSelectionLookup');
+            await page.locator('#aiChatWindow').waitFor({ state: 'visible' });
+            await hide(page); await finish(page);
+            assert.equal(await page.locator('#aiChatWindow').evaluate(node => node.hidden), true);
+            assert.match(await page.locator('.ai-result-toast-open').last().textContent(), /已完成/);
+            checks.push('closing an early-opened window suppresses another auto-open and leaves a clickable completion toast');
+
+            await fresh(page); await background(page, true); await hide(page);
+            await page.evaluate(() => { queueTest.nextMode = 'empty'; });
+            await selection(page, '#aiSelectionLookup');
+            assert.equal(await page.locator('#aiChatWindow').evaluate(node => node.hidden), true);
+            await watchVideoPause(page); await finish(page);
+            assert.equal(await page.locator('#aiChatWindow').evaluate(node => node.hidden), false);
+            assert.deepEqual(await restoreVideoPause(page), { calls: 1, paused: true });
+            checks.push('an empty successful reply retains the completion-time auto-open fallback');
+
+            await fresh(page); await background(page, true); await hide(page);
+            await page.evaluate(() => { queueTest.nextHoldResponse = true; });
+            await selection(page, '#aiSelectionLookup');
             const stale = await page.evaluate(() => { queueTest.active.ignoreAbort = true; return queueTest.entries.length - 1; });
-            await fresh(page); await hide(page); await page.evaluate(index => queueTest.entries[index].finish(), stale);
+            await fresh(page); await hide(page);
+            await page.evaluate(index => queueTest.entries[index].finish(), stale); await page.clock.runFor(50);
             assert.equal(await page.locator('#aiChatWindow').evaluate(node => node.hidden), true);
             assert.equal(await page.locator('.ai-result-toast-open').count(), 0);
-            checks.push('cancelled stale completion cannot auto-open a new conversation');
+            assert.equal(await page.locator('[data-toast-key^="ai-request-status-live-"]').count(), 0);
+            checks.push('cancelled stale deltas and completion cannot show notifications or auto-open a new conversation');
 
             await fresh(page); await background(page, false);
             await submit(page, 'Esc 收起时继续生成'); await submit(page, 'Esc 收起后继续排队');

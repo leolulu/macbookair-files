@@ -3300,8 +3300,8 @@
                         <input type="checkbox" id="aiChatBackgroundRequest" aria-controls="aiChatBackgroundOptions"> 后台请求
                     </label>
                     <div id="aiChatBackgroundOptions" class="ai-chat-background-options" aria-disabled="true">
-                        <label title="后台请求成功完成后暂停视频并自动展开窗口，保留当前输入焦点。">
-                            <input type="checkbox" id="aiChatBackgroundAutoOpen" disabled> 完成后自动打开 AI 对话窗口
+                        <label title="后台请求收到首个可见回答后暂停视频并自动展开窗口；空回复在完成时展开，保留当前输入焦点。">
+                            <input type="checkbox" id="aiChatBackgroundAutoOpen" disabled> 开始响应后自动打开 AI 对话窗口
                         </label>
                     </div>
                 </div>
@@ -8968,9 +8968,11 @@
                     showAiStatusToast('AI 正在生成回答', 'info');
                 }
 
-                function showAiResultToast(message, type) {
-                    var key = 'ai-request-status-result-' + (++aiStatusToastSerial);
-                    upsertFloatingToast(key, '', type, 6000);
+                function showAiResultToast(message, type, options) {
+                    options = options || {};
+                    var key = options.key || 'ai-request-status-result-' + (++aiStatusToastSerial);
+                    var durationMs = typeof options.durationMs === 'number' ? options.durationMs : 6000;
+                    upsertFloatingToast(key, '', type, durationMs);
                     var toast = document.querySelector('#toastContainer [data-toast-key="' + key + '"]');
                     toast.classList.add('ai-result-toast');
                     var button = document.createElement('button');
@@ -8980,10 +8982,10 @@
                     title.textContent = message;
                     var hint = document.createElement('span');
                     hint.className = 'ai-result-toast-hint';
-                    hint.textContent = '点击查看 AI 对话';
+                    hint.textContent = options.hint || '点击查看 AI 对话';
                     button.append(title, hint);
                     button.onclick = function () {
-                        if (type === 'success' && aiSettings.backgroundRequest) {
+                        if (options.pauseOnOpen || (type === 'success' && aiSettings.backgroundRequest)) {
                             openChatWindowPausingVideo(!isPortraitLayout());
                         } else {
                             openChatWindow(!isPortraitLayout());
@@ -8995,14 +8997,34 @@
                         delete toastTimers[key];
                     }
                     function resumeDismissal() {
-                        if (toast.matches(':hover') || toast.contains(document.activeElement)) return;
+                        if (durationMs === 0 || toast.matches(':hover') || toast.contains(document.activeElement)) return;
                         pauseDismissal();
-                        toastTimers[key] = setTimeout(function () { removeFloatingToastByKey(key); }, 6000);
+                        toastTimers[key] = setTimeout(function () { removeFloatingToastByKey(key); }, durationMs);
                     }
                     toast.addEventListener('mouseenter', pauseDismissal);
                     toast.addEventListener('mouseleave', resumeDismissal);
                     toast.addEventListener('focusin', pauseDismissal);
                     toast.addEventListener('focusout', resumeDismissal);
+                }
+
+                function notifyBackgroundResponseStart(entry) {
+                    if (!isCurrentRequest(entry) || !chatWindow.hidden) {
+                        return;
+                    }
+                    if (aiSettings.backgroundRequest && aiSettings.backgroundAutoOpen) {
+                        openChatWindowPausingVideo(false);
+                        scrollToBottom();
+                        return;
+                    }
+                    dismissAiProgressToast();
+                    var key = 'ai-request-status-live-' + (++aiStatusToastSerial);
+                    aiStatusToastKey = key;
+                    showAiResultToast('正在回答：' + requestLabel(entry.value), 'info', {
+                        key: key,
+                        durationMs: 0,
+                        hint: '点击查看实时回答',
+                        pauseOnOpen: true
+                    });
                 }
 
                 function dispatchChat(options) {
@@ -9063,6 +9085,7 @@
 
                 function runStreamInto(aiDiv, options, entry) {
                     isGenerating = true;
+                    entry.hasVisibleResponse = false;
                     if (!chatWindow.hidden) { hasUnreadReply = false; hasUnreadError = false; }
                     hasNotifiedBackgroundGeneration = false;
                     updateSendButtonState();
@@ -9116,7 +9139,12 @@
                             onDelta: function (textChunk) {
                                 if (requestController.signal.aborted || !isCurrentRequest(entry)) return;
                                 accumulated += textChunk;
-                                if (!streamRenderTimer) {
+                                if (textChunk && !entry.hasVisibleResponse) {
+                                    entry.hasVisibleResponse = true;
+                                    cancelStreamingRender();
+                                    renderStreamingNow();
+                                    notifyBackgroundResponseStart(entry);
+                                } else if (!streamRenderTimer) {
                                     streamRenderTimer = setTimeout(renderStreamingNow, Math.max(0, 100 - (Date.now() - lastStreamRenderAt)));
                                 }
                             }
@@ -9184,7 +9212,7 @@
                             hasUnreadReply = false;
                             hasUnreadError = true;
                         }
-                        if (status === 'success' && aiSettings.backgroundRequest && aiSettings.backgroundAutoOpen) {
+                        if (status === 'success' && !entry.hasVisibleResponse && aiSettings.backgroundRequest && aiSettings.backgroundAutoOpen) {
                             openChatWindowPausingVideo(false);
                             scrollToBottom();
                         } else {
@@ -10222,6 +10250,9 @@
                     if (!info) {
                         hideSelectionBubble();
                         return;
+                    }
+                    if (selectionBubble.hidden && aiStatusToastKey && aiStatusToastKey.indexOf('ai-request-status-live-') === 0) {
+                        dismissAiProgressToast();
                     }
                     currentSelectionInfo = info;
                     setQuickQuoteHighlight(info.range);
