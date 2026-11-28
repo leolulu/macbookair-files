@@ -149,6 +149,7 @@ function build() {
     'js/word_video.js': readText(path.join(ROOT, 'js/word_video.js')),
     'assets/vendor/dompurify/purify.min.js': readText(path.join(ROOT, 'assets/vendor/dompurify/purify.min.js')),
     'js/eudic_integration.js': readText(path.join(ROOT, 'js/eudic_integration.js')),
+    'js/eudic_frame.js': readText(path.join(ROOT, 'js/eudic_frame.js')),
     'js/coca_data.js': readText(path.join(ROOT, 'js/coca_data.js')),
     'js/coca_rank.js': readText(path.join(ROOT, 'js/coca_rank.js')),
     'js/cache/sup_ocr_cache.js': readText(path.join(ROOT, 'js/cache/sup_ocr_cache.js')),
@@ -160,7 +161,7 @@ function build() {
   };
 
   const workerSource = patchWorkerJs(readText(path.join(ROOT, 'js/ocr/paddle_ocr_worker.js')));
-  ['js/coca_data.js', 'js/coca_rank.js', 'js/lookup_speech.js', 'js/pos_highlight.js', 'js/sentence_analysis.js', 'js/ai_request_queue.js', 'js/word_video.js', 'assets/vendor/js-sha256/sha256-1.0.0.min.js', 'js/playback_progress.js'].forEach((script) => {
+  ['js/coca_data.js', 'js/coca_rank.js', 'js/lookup_speech.js', 'js/pos_highlight.js', 'js/sentence_analysis.js', 'js/ai_request_queue.js', 'js/word_video.js', 'js/eudic_frame.js', 'assets/vendor/js-sha256/sha256-1.0.0.min.js', 'js/playback_progress.js'].forEach((script) => {
     html = replaceOnce(html, `<script src="${script}"></script>`, `<script>\n${inlineScripts[script]}\n</script>`, `Failed to inline ${script}`);
   });
   const bootstrap = `<script>\nwindow.__SVP_SINGLE_FILE_BUNDLE__ = ${JSON.stringify({ workerSource })};\n</script>`;

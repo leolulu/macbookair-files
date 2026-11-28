@@ -75,7 +75,7 @@
     }
 
     function isWordCharacter(character) {
-        return Boolean(character) && /[A-Za-z'\u2019-]/.test(character);
+        return Boolean(character) && /[\p{Script=Latin}\p{M}'\u2018\u2019-]/u.test(character);
     }
 
     function expandSelectionToWordBoundaries(sentence, selectionStart, selectionEnd) {
@@ -110,6 +110,120 @@
         };
     }
 
+    function selectionCharacters(text) {
+        var chars = [], starts = [], ends = [], words = [], wordStart = 0;
+        for (var offset = 0; offset < text.length;) {
+            var character = String.fromCodePoint(text.codePointAt(offset));
+            var comparable = character.normalize('NFD').toLowerCase().replace(/\p{M}/gu, '');
+            for (var letter of comparable) {
+                if (/[\p{L}\p{N}]/u.test(letter)) {
+                    chars.push(letter);
+                    starts.push(offset);
+                    ends.push(offset + character.length);
+                }
+            }
+            if (!/[\p{L}\p{N}\p{M}'’\-]/u.test(character) && chars.length > wordStart) {
+                words.push({ text: chars.slice(wordStart).join(''), start: wordStart, end: chars.length });
+                wordStart = chars.length;
+            }
+            offset += character.length;
+        }
+        if (chars.length > wordStart) words.push({ text: chars.slice(wordStart).join(''), start: wordStart, end: chars.length });
+        return { chars: chars, starts: starts, ends: ends, words: words };
+    }
+
+    // Map the selected characters, not their occurrence number. Spaces, punctuation
+    // and ASR span boundaries do not change identity; returned offsets use target text.
+    function mapTextSelection(sourceText, start, end, targetText, useWordBoundaries) {
+        var source = selectionCharacters(String(sourceText || ''));
+        var target = selectionCharacters(String(targetText || ''));
+        var charFrom = source.ends.findIndex(function (offset) { return offset > start; });
+        var charTo = source.starts.findIndex(function (offset) { return offset >= end; });
+        if (charTo < 0) charTo = source.chars.length;
+        if (charFrom < 0 || charFrom >= charTo) return null;
+        var mappedStart = charFrom, mappedEnd = charTo;
+        var sourceKey = source.chars.join(''), targetKey = target.chars.join('');
+        if (sourceKey !== targetKey) {
+            // Keeping or inserting an entire, unique block preserves its identity even
+            // when the block starts with a word repeated in the removed surroundings.
+            if (useWordBoundaries) {
+                var retainedAt = sourceKey.indexOf(targetKey);
+                if (targetKey && retainedAt >= 0 && sourceKey.indexOf(targetKey, retainedAt + 1) < 0) {
+                    retainedAt = Array.from(sourceKey.slice(0, retainedAt)).length;
+                    if (charFrom < retainedAt || charTo > retainedAt + target.chars.length) return null;
+                    return { start: target.starts[charFrom - retainedAt], end: target.ends[charTo - retainedAt - 1] };
+                }
+                var insertedAt = targetKey.indexOf(sourceKey);
+                if (insertedAt >= 0 && targetKey.indexOf(sourceKey, insertedAt + 1) < 0) {
+                    insertedAt = Array.from(targetKey.slice(0, insertedAt)).length;
+                    return { start: target.starts[charFrom + insertedAt], end: target.ends[charTo + insertedAt - 1] };
+                }
+            }
+            // Edited original sentences have word boundaries; concatenated ASR spans
+            // may not. Both use the same alignment and require every selected unit.
+            var sourceUnits = useWordBoundaries ? source.words.map(function (word) { return word.text; }) : source.chars;
+            var targetUnits = useWordBoundaries ? target.words.map(function (word) { return word.text; }) : target.chars;
+            var from = useWordBoundaries ? source.words.findIndex(function (word) { return word.end > charFrom; }) : charFrom;
+            var to = useWordBoundaries ? source.words.findIndex(function (word) { return word.start >= charTo; }) : charTo;
+            if (to < 0) to = sourceUnits.length;
+            var selectedUnits = sourceUnits.slice(from, to);
+            var lengths = new Uint32Array(targetUnits.length + 1);
+            var positions = new Int32Array(lengths.length).fill(-1);
+            var nextLengths = new Uint32Array(lengths.length);
+            var nextPositions = new Int32Array(lengths.length);
+            for (var i = 0; i < sourceUnits.length;) {
+                var selected = i >= from && i < to;
+                var block = selected && !useWordBoundaries;
+                var width = block ? selectedUnits.length : 1;
+                nextLengths[0] = 0;
+                nextPositions[0] = i >= from ? -2 : -1;
+                for (var j = 1; j < lengths.length; j += 1) {
+                    var length = lengths[j];
+                    var position = selected ? -2 : positions[j];
+                    if (nextLengths[j - 1] > length) {
+                        length = nextLengths[j - 1];
+                        position = nextPositions[j - 1];
+                    } else if (nextLengths[j - 1] === length && position !== nextPositions[j - 1]) {
+                        position = -2;
+                    }
+                    // A selection is one intact block. Do not splice its letters into
+                    // neighbouring ASR words (e.g. the t in "it" and the t in "there").
+                    var matches = j >= width && (block
+                        ? selectedUnits.every(function (unit, offset) { return unit === targetUnits[j - width + offset]; })
+                        : sourceUnits[i] === targetUnits[j - 1]);
+                    if (matches) {
+                        var matchPosition = positions[j - width];
+                        if (i === from) matchPosition = j - width;
+                        else if (selected && (matchPosition < 0 || j - 1 !== matchPosition + i - from)) matchPosition = -2;
+                        if (lengths[j - width] + width > length) {
+                            length = lengths[j - width] + width;
+                            position = matchPosition;
+                        } else if (lengths[j - width] + width === length && position !== matchPosition) {
+                            position = -2;
+                        }
+                    }
+                    nextLengths[j] = length;
+                    // -1: selection not reached; -2: an optimal alignment drops or
+                    // moves selected units. Only a shared nonnegative start is safe.
+                    nextPositions[j] = position;
+                }
+                [lengths, nextLengths] = [nextLengths, lengths];
+                [positions, nextPositions] = [nextPositions, positions];
+                i += width;
+            }
+            var unitPosition = positions[targetUnits.length];
+            if (unitPosition < 0) return null;
+            mappedStart = useWordBoundaries ? target.words[unitPosition].start + charFrom - source.words[from].start : unitPosition;
+            mappedEnd = useWordBoundaries
+                ? target.words[unitPosition + to - from - 1].start + charTo - source.words[to - 1].start
+                : unitPosition + to - from;
+        }
+        return {
+            start: target.starts[mappedStart],
+            end: target.ends[mappedEnd - 1]
+        };
+    }
+
     function escapeMarkdownInline(value) {
         return String(value || '').replace(/([\\`*_[\]])/g, '\\$1');
     }
@@ -128,8 +242,8 @@
     }
 
     function findSelectionStart(sentence, selectedText, approximateStart) {
-        var source = String(sentence || '');
-        var selected = String(selectedText || '');
+        var source = String(sentence || '').replace(/\u2019/g, "'");
+        var selected = String(selectedText || '').replace(/\u2019/g, "'");
         if (!selected) {
             return -1;
         }
@@ -142,7 +256,7 @@
                 break;
             }
             candidates.push(index);
-            fromIndex = index + Math.max(1, selected.length);
+            fromIndex = index + 1;
         }
 
         if (!candidates.length) {
@@ -155,7 +269,7 @@
                     break;
                 }
                 candidates.push(lowerIndex);
-                fromIndex = lowerIndex + Math.max(1, lowerSelected.length);
+                fromIndex = lowerIndex + 1;
             }
         }
 
@@ -174,8 +288,16 @@
 
     function formatCurrentLine(sentence, selectedText, approximateStart) {
         var source = String(sentence || '').trim();
-        var selected = normalizeSelectedTerm(selectedText);
-        var start = findSelectionStart(source, selected, approximateStart);
+        var original = String(selectedText || '').replace(/\s+/g, ' ').trim();
+        // Preserve a word-final elision mark; paired quotation marks remain punctuation.
+        var suffix = /[A-Za-z]['’]$/.test(original) && !/^['‘’]/.test(original) ? original.slice(-1) : '';
+        var selected = original.replace(WORD_EDGE_PUNCTUATION, '').trim() + suffix;
+        // The dialog supplies an exact source slice. Trim punctuation inside that
+        // confirmed occurrence; searching the sentence again could select another copy.
+        var confirmed = selected && Number.isInteger(approximateStart) && approximateStart >= 0
+            && source.slice(approximateStart, approximateStart + original.length) === original;
+        var start = confirmed ? approximateStart + original.indexOf(selected)
+            : findSelectionStart(source, selected, approximateStart);
         if (start < 0) {
             throw new Error('无法在当前字幕中定位选中的词条');
         }
@@ -246,16 +368,20 @@
             requestOptions.headers['Content-Type'] = 'application/json';
         }
 
-        var response;
+        var controller = new AbortController();
+        var timer = setTimeout(function () { controller.abort(); }, 20000);
+        var response, text;
         try {
-            response = await getFetch(fetchImpl)(API_BASE_URL + path, requestOptions);
+            response = await getFetch(fetchImpl)(API_BASE_URL + path, Object.assign({}, requestOptions, { signal: controller.signal }));
+            text = await response.text();
         } catch (error) {
             throw new EudicApiError('network_error', '无法连接欧路词典，请检查网络后重试');
+        } finally {
+            clearTimeout(timer);
         }
 
         var payload = null;
         try {
-            var text = await response.text();
             payload = text ? JSON.parse(text) : null;
         } catch (error) {
             if (response.ok) {
@@ -305,6 +431,10 @@
         var path = '/word?language=en&word=' + encodeURIComponent(normalized);
         try {
             var payload = await requestJson(path, authorization, { method: 'GET' }, fetchImpl);
+            var data = payload && Object.prototype.hasOwnProperty.call(payload, 'data') ? payload.data : payload;
+            if (!payload || (!Array.isArray(data) && data !== null && typeof data.word !== 'string')) {
+                throw new EudicApiError('invalid_response', '欧路生词状态无法确认');
+            }
             return isWordPayloadPresent(payload, normalized) ? payload : null;
         } catch (error) {
             if (error && error.status === 404) {
@@ -335,6 +465,96 @@
         }, fetchImpl);
     }
 
+    function isTransient(error) {
+        return error && (['network_error', 'invalid_response', 'unconfirmed'].includes(error.code)
+            || [408, 425, 429, 500, 502, 503, 504].includes(error.status));
+    }
+
+    async function withRetries(action) {
+        for (var attempt = 0; ; attempt++) {
+            try { return await action(); }
+            catch (error) {
+                if (attempt >= 2 || !isTransient(error)) throw error;
+                await new Promise(function (resolve) { setTimeout(resolve, 300 * (attempt + 1)); });
+            }
+        }
+    }
+
+    function normalizeNote(text) {
+        return text.replace(/\r\n?/g, '\n').replace(/&(?:nbsp|#0*160|#x0*a0);|\u00a0/gi, ' ').trim();
+    }
+
+    function noteContentForMatch(rawNote) {
+        var text = normalizeNote(String(rawNote || ''));
+        var imageCount = 0;
+        if (text.startsWith('<!--meta files ')) {
+            var metadata = /^<!--meta files\s+(\{[\s\S]*?\})\s*-->([\s\S]*)$/.exec(text);
+            var fields;
+            try { fields = metadata && JSON.parse(metadata[1]); } catch (error) { }
+            if (!fields || (fields.image_list != null && !Array.isArray(fields.image_list))) {
+                throw new EudicApiError('invalid_response', '欧路笔记的图片信息无法核对');
+            }
+            imageCount = fields.image_list ? fields.image_list.length : 0;
+            text = metadata[2];
+        }
+        text = text.replace(/<img\b[^>]*>/gi, function () {
+            imageCount += 1;
+            return '';
+        });
+        return { text: normalizeNote(text), imageCount: imageCount };
+    }
+
+    async function noteMatches(authorization, word, note, fetchImpl) {
+        var payload;
+        try {
+            payload = await requestJson('/note?language=en&word=' + encodeURIComponent(word), authorization, { method: 'GET' }, fetchImpl);
+        } catch (error) {
+            if (error.status === 404) return false;
+            throw error;
+        }
+        if (!payload || !Object.prototype.hasOwnProperty.call(payload, 'data')) {
+            throw new EudicApiError('invalid_response', '无法确认欧路笔记的内容');
+        }
+        if (payload.data === null) return false;
+        if (typeof payload.data !== 'object' || Array.isArray(payload.data) || (payload.data.note != null && typeof payload.data.note !== 'string')) {
+            throw new EudicApiError('invalid_response', '欧路笔记的格式无法识别');
+        }
+        var expected = noteContentForMatch(note);
+        var actual = noteContentForMatch(payload.data.note || '');
+        // The server may move inline images into image_list or normalize their
+        // serialization. Confirm the text and image presence, not base64 bytes.
+        return actual.text === expected.text && actual.imageCount >= expected.imageCount;
+    }
+
+    async function ensureWritten(check, write, label, checkFirst) {
+        return withRetries(async function () {
+            if (checkFirst && await check()) return;
+            // If the read fails after this write, retry the read before sending another write.
+            checkFirst = true;
+            try { await write(); }
+            catch (error) {
+                if (!isTransient(error)) throw error;
+            }
+            if (await check()) return;
+            checkFirst = false;
+            throw new EudicApiError('unconfirmed', label + '尚未通过欧路回读确认');
+        });
+    }
+
+    async function buildImageNote(note, image) {
+        if (!image || !image.size || image.type !== 'image/jpeg') {
+            throw new EudicApiError('invalid_image', '截图格式无效，请重试截图');
+        }
+        var bytes = new Uint8Array(await image.arrayBuffer());
+        var binary = '';
+        for (var offset = 0; offset < bytes.length; offset += 8192) {
+            binary += String.fromCharCode.apply(null, bytes.subarray(offset, offset + 8192));
+        }
+        var imageTag = '<img src="data:' + image.type + ';base64,' + btoa(binary) + '" alt="视频画面">';
+        var text = String(note || '').trim().replace(/&/g, '&amp;').replace(/</g, '&lt;');
+        return [text, imageTag].filter(Boolean).join('\n');
+    }
+
     async function submitWord(options) {
         options = options || {};
         var authorization = String(options.authorization || '').trim();
@@ -346,16 +566,29 @@
             throw new EudicApiError('invalid_word', '请选择完整的英文单词或词组');
         }
 
-        var existing = await getWord(authorization, word, options.fetchImpl);
-        if (existing) {
-            return { status: 'duplicate', word: word };
+        var state = options.attemptState || {};
+        var checkWord = function () { return getWord(authorization, word, options.fetchImpl); };
+        var existingWord = await withRetries(checkWord);
+        if (existingWord) return { status: 'duplicate', word: word };
+        var note = String(options.note || '');
+        if (options.getImage) {
+            note = await buildImageNote(note, await options.getImage());
         }
-
-        await saveNote(authorization, word, options.note, options.fetchImpl);
+        var sameDraft = state.word === word && state.note === note;
+        var noteConfirmed = sameDraft && state.noteConfirmed;
+        Object.assign(state, { noteConfirmed: noteConfirmed, word: word, note: note });
+        if (note.trim() && !noteConfirmed) {
+            await ensureWritten(
+                function () { return noteMatches(authorization, word, note, options.fetchImpl); },
+                function () { return saveNote(authorization, word, note, options.fetchImpl); },
+                '笔记', sameDraft
+            );
+            state.noteConfirmed = true;
+        }
         try {
-            await addWord(authorization, word, options.fetchImpl);
+            await ensureWritten(checkWord, function () { return addWord(authorization, word, options.fetchImpl); }, '生词');
         } catch (error) {
-            error.noteSaved = true;
+            error.noteSaved = state.noteConfirmed;
             throw error;
         }
         return { status: 'created', word: word };
@@ -369,6 +602,7 @@
         normalizeWord: normalizeWord,
         isSupportedWord: isSupportedWord,
         expandSelectionToWordBoundaries: expandSelectionToWordBoundaries,
+        mapTextSelection: mapTextSelection,
         findSelectionStart: findSelectionStart,
         formatCurrentLine: formatCurrentLine,
         buildNote: buildNote,

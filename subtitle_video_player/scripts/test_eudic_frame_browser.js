@@ -1,0 +1,728 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+
+const root = path.resolve(__dirname, '..');
+const temp = path.join(root, 'test-results', 'eudic-frame', 'tmp');
+fs.mkdirSync(temp, { recursive: true });
+process.env.TEMP = process.env.TMP = process.env.TMPDIR = temp;
+const { chromium } = require(process.env.SVP_PLAYWRIGHT || 'playwright');
+const movie = path.join(root, 'test/fixtures/eudic-frame.webm');
+const cueFile = { name: 'scene.srt', mimeType: 'text/plain', buffer: Buffer.from(
+    '1\n00:00:00,000 --> 00:00:01,000\n<i>First &amp; last.</i>\n\n2\n00:00:01,000 --> 00:00:03,200\n<b>Go</b> again.\n\n'
+) };
+
+async function openWord(page, wordIndex = null, lastIndex = wordIndex) {
+    await page.evaluate(([wordIndex, lastIndex]) => {
+        const row = Array.from(document.querySelectorAll('#subtitles .subtitle')).find(el => el.textContent.includes('Go'));
+        const words = row.querySelectorAll('.subtitle-word');
+        const node = wordIndex === null ? (row.querySelector('b') || row).firstChild : words[wordIndex].firstChild;
+        const endNode = lastIndex === null ? node : words[lastIndex].firstChild;
+        const pos = node.textContent.indexOf('Go');
+        const range = document.createRange();
+        range.setStart(node, pos);
+        range.setEnd(endNode, endNode.textContent.indexOf('Go') + 2);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+        document.dispatchEvent(new Event('selectionchange'));
+    }, [wordIndex, lastIndex]);
+    await page.locator('#aiSelectionAddEudic').waitFor({ state: 'visible' });
+    await page.locator('#aiSelectionAddEudic').click({ force: true });
+    await page.locator('#eudicContextOverlay').waitFor({ state: 'visible' });
+}
+
+async function checkSelectionCases(page) {
+    const repeated = { text: 'Go home. Go left. Go right.', words: ['Go', ' home.', ' Go', ' left.', ' Go', ' right.'], span: 2, token: 'Go', surface: 'Go' };
+    const contraction = { text: "I can't go. I can stay. We can leave at the café.",
+        words: ['I', ' can', "'t", ' go.', ' I', ' can', ' stay.', ' We', ' can', ' leave', ' at', ' the', ' cafe.'],
+        span: 5, token: 'can', surface: 'can' };
+    const cases = [
+        { ...contraction, name: 'split-contraction', marked: "I can't go. I **can** stay. We can leave at the café." },
+        { ...contraction, name: 'joined-contraction', words: contraction.words.map(word => word.trim()), marked: "I can't go. I **can** stay. We can leave at the café." },
+        { ...contraction, name: 'contraction-fragment', span: 1, surface: "can't", marked: "I **can't** go. I can stay. We can leave at the café." },
+        { ...contraction, name: 'last-can', span: 8, marked: "I can't go. I can stay. We **can** leave at the café." },
+        { name: 'different-asr-word', text: 'We can go home now.', words: ['We', ' can', ' go', ' home', ' today.'], span: 2, token: 'go', surface: 'go', marked: 'We can **go** home now.' },
+        { name: 'joined-different-asr-word', text: 'We can go home now.', words: ['We', 'can', 'go', 'home', 'today.'], span: 2, token: 'go', surface: 'go', marked: 'We can **go** home now.' },
+        ...[false, true].flatMap(joined => [
+            { name: 'word-character-ambiguity-' + joined, text: 'I like it here.', words: ['I', ' like', ' it', ' there.'].map(word => joined ? word.trim() : word),
+                span: 2, token: 'it', surface: 'it', entry: 'it', marked: 'I like **it** here.' },
+            { name: 'partial-character-ambiguity-' + joined, text: 'I like it here.', words: ['I', ' like', ' it', ' there.'].map(word => joined ? word.trim() : word),
+                span: 2, token: 't', surface: 'it', entry: 't', marked: 'I like **it** here.' }
+        ]),
+        ...['go go go now.', 'Go go go, now!', 'GO GO GO now.'].map(text => ({
+            name: 'overlapping-phrase-' + text.charAt(0), text, words: text.split(' ').map((word, index) => (index ? ' ' : '') + word),
+            span: 1, token: text.slice(3, 5), endSpan: 2, endToken: text.slice(6, 8), surface: text.slice(3, 8),
+            marked: text.slice(0, 3) + '**' + text.slice(3, 8) + '**' + text.slice(8)
+        })),
+        { name: 'three-overlapping-phrases', text: 'very very very very good.', words: ['very', ' very', ' very', ' very', ' good.'],
+            span: 1, token: 'very', endSpan: 2, endToken: 'very', surface: 'very very', marked: 'very **very very** very good.' },
+        { name: 'backward-mouse-selection', text: 'Go Go… now', words: ['Go', 'Go', '...', 'now'],
+            span: 1, token: 'Go', surface: 'Go', backward: true, marked: 'Go **Go**… now' },
+        { name: 'confirmed-prefixed-occurrence', text: 'a --a small problem.', words: ['a', ' --a', ' small', ' problem.'],
+            span: 1, token: 'a', surface: '--a', previewMarked: 'a **--a** small problem.', marked: 'a --**a** small problem.' },
+        ...[["'", "'"], ['‘', '’'], ['--', '']].map(([left, right]) => ({
+            name: 'punctuated-word-time-' + left, text: 'She said ' + left + 'go' + right + ' now.',
+            words: ['She', ' said', ' go', ' now.'], span: 2, token: 'go', surface: left + 'go' + right,
+            previewMarked: 'She said **' + left + 'go' + right + '** now.',
+            marked: 'She said ' + left + '**go**' + right + ' now.',
+            cueStart: 0.4, cueEnd: 5.6, wordTimes: [[0.4, 0.8], [1, 1.4], [4.2, 4.6], [4.7, 5.6]],
+            frameTime: '0:04.500', color: 2
+        })),
+        ...[['‘go’', "'go'"], ["'go'", '‘go’']].map(([source, token]) => ({
+            name: 'source-asr-quote-style-' + source, text: 'She said ' + source + ' now.',
+            words: ['She', ' said', ' ' + token, ' now.'], span: 2, token: 'go', surface: source,
+            previewMarked: 'She said **' + source + '** now.',
+            marked: 'She said ' + source[0] + '**go**' + source.slice(-1) + ' now.',
+            cueStart: 0.4, cueEnd: 5.6, wordTimes: [[0.4, 0.8], [1, 1.4], [4.2, 4.6], [4.7, 5.6]],
+            frameTime: '0:04.500', color: 2
+        })),
+        { name: 'left-apostrophe-source', text: 'We really don‘t care.', words: ['We', ' really', " don't", ' care.'],
+            span: 2, token: "don't", surface: 'don‘t', marked: 'We really **don‘t** care.',
+            cueStart: 0.4, cueEnd: 5.6, wordTimes: [[0.4, 0.8], [1, 1.4], [4.2, 4.6], [4.7, 5.6]],
+            frameTime: '0:04.500', color: 2 },
+        { name: 'elision-word-time', text: 'We keep mergin’ mind.', words: ['We', ' keep', ' mergin', ' mind.'],
+            span: 2, token: 'mergin', surface: 'mergin’', marked: 'We keep **mergin’** mind.',
+            cueStart: 0.4, cueEnd: 5.6, wordTimes: [[0.4, 0.8], [1, 1.4], [4.2, 4.6], [4.7, 5.6]],
+            frameTime: '0:04.500', color: 2 },
+        ...[['café', 'cafe'], ['éclair', 'eclair'], ['naïve', 'naive'], ['cafe\u0301', 'cafe'], ['e\u0301clair', 'eclair']].map(([surface, raw]) => ({
+            name: 'accented-source-' + surface, text: 'The word ' + surface + ' appears here.',
+            words: ['The', ' word', ' ' + raw, ' appears', ' here.'], span: 2, token: raw, surface, entry: raw,
+            marked: 'The word **' + surface + '** appears here.', frameTime: '0:03.100', color: 1
+        })),
+        { name: 'accented-partial-selection', text: 'The word naïve appears here.', words: ['The', ' word', ' naive', ' appears', ' here.'],
+            span: 2, token: 'ive', surface: 'naïve', entry: 'ive', marked: 'The word **naïve** appears here.' },
+        { name: 'accented-case-edit', text: 'The word Éclair appears here.', words: ['The', ' word', ' éclair', ' appears', ' here.'],
+            span: 2, token: 'clair', surface: 'Éclair', entry: 'clair', edited: 'The word éclair appears here.',
+            marked: 'The word **éclair** appears here.', frameTime: '0:01.575', color: 0 },
+        { name: 'chinese-latin-boundary', text: '他说café很好', words: ['他说', 'cafe', '很好'],
+            span: 1, token: 'cafe', surface: 'café', entry: 'cafe', marked: '他说**café**很好' },
+        { ...repeated, name: 'unchanged-middle', marked: 'Go home. **Go** left. Go right.' },
+        { ...repeated, name: 'delete-earlier-word', edited: 'Home. Go left. Go right.', marked: 'Home. **Go** left. Go right.' },
+        { ...repeated, name: 'delete-later-word', edited: 'Go home. Go left. Right.', marked: 'Go home. **Go** left. Right.' },
+        { ...repeated, name: 'delete-earlier-sentence', edited: 'Go left. Go right.', marked: '**Go** left. Go right.' },
+        { ...repeated, name: 'keep-selected-sentence', edited: 'Go left.', marked: '**Go** left.' },
+        { ...repeated, name: 'insert-earlier-copy', edited: 'Go home. Go home. Go left. Go right.', marked: 'Go home. Go home. **Go** left. Go right.' },
+        { ...repeated, name: 'insert-later-copy', edited: 'Go home. Go left. Go right. Go right.', marked: 'Go home. **Go** left. Go right. Go right.' },
+        { ...repeated, name: 'edit-both-sides', edited: 'Home. GO left. Right.', marked: 'Home. **GO** left. Right.' },
+        { ...repeated, name: 'delete-target-word', edited: 'Go home. Left. Go right.', invalid: true },
+        { ...repeated, name: 'delete-target-sentence', edited: 'Go home. Go right.', invalid: true },
+        { ...repeated, name: 'ambiguous-target', edited: 'Go Go', invalid: true },
+        { name: 'replace-original-phrase', text: 'Turn left here; then turn left there.', words: ['Turn', ' left', ' here;', ' then', ' turn', ' left', ' there.'],
+            span: 0, token: 'Turn', endSpan: 1, endToken: 'left', surface: 'Turn left', edited: 'Turn right here; then turn left there.', invalid: true },
+        { name: 'phrase-edit', text: "Please don't give-up now, and don't give-up later.",
+            words: ['Please', " don't", ' give-up', ' now,', ' and', " don't", ' give-up', ' later.'],
+            span: 5, token: "don't", endSpan: 6, endToken: 'give-up', surface: "don't give-up",
+            edited: 'Don’t give-up now; please don’t give-up later.', marked: 'Don’t give-up now; please **don’t give-up** later.' },
+        { name: 'partial-repeated-word', text: 'He needs help because he fell at the café.',
+            words: ['He', ' needs', ' help', ' because', ' he', ' fell', ' at', ' the', ' cafe.'],
+            span: 2, token: 'he', surface: 'help', marked: 'He needs **help** because he fell at the café.' },
+        { name: 'split-hyphenated-word', text: 'Use state-of-the-art tools at the café.',
+            words: ['Use', ' state', '-', 'of', '-', 'the', '-', 'art', ' tools', ' at', ' the', ' cafe.'],
+            span: 7, token: 'art', surface: 'state-of-the-art', marked: 'Use **state-of-the-art** tools at the café.' },
+        ...['C++', '24/7', 'COVID-19', 'rock & roll', 'don‘t'].map(token => ({
+            name: 'unsupported-' + token.replace(/[^a-z]/gi, ''), text: 'I use ' + token + ' daily.',
+            words: ['I', ' use', ' ' + token, ' daily.'], span: 2, token, blocked: true
+        }))
+    ];
+    for (const item of cases) {
+        await page.locator('#subtitles .subtitle').evaluateAll(rows => rows.forEach(row => row.dataset.previousSelectionCase = '1'));
+        await page.locator('#videoFile').setInputFiles({ name: item.name + '.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({
+            asr_info: [{ text: item.text, start: item.cueStart ?? 1, end: item.cueEnd ?? 5, words: item.words.map((word, index) => ({
+                word, start: item.wordTimes ? item.wordTimes[index][0] : 1 + index * 0.2,
+                end: item.wordTimes ? item.wordTimes[index][1] : 1.15 + index * 0.2
+            })) }]
+        })) });
+        await page.waitForFunction(() => {
+            const row = document.querySelector('#subtitles .subtitle');
+            return row && !row.dataset.previousSelectionCase && row.querySelector('.subtitle-word');
+        });
+        if (item.backward) {
+            const box = await page.locator('#subtitles .subtitle-word').nth(item.span).boundingBox();
+            await page.mouse.move(box.x + box.width - 0.3, box.y + box.height / 2);
+            await page.mouse.down();
+            await page.mouse.move(box.x + 0.3, box.y + box.height / 2, { steps: 8 });
+            await page.mouse.up();
+            assert.equal(await page.evaluate(() => getSelection().toString()), item.token);
+        } else await page.evaluate(item => {
+            const spans = document.querySelectorAll('#subtitles .subtitle-word');
+            const first = spans[item.span].firstChild;
+            const last = spans[item.endSpan ?? item.span].firstChild;
+            const range = document.createRange();
+            range.setStart(first, first.textContent.indexOf(item.token));
+            const endToken = item.endToken || item.token;
+            range.setEnd(last, last.textContent.indexOf(endToken) + endToken.length);
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+            document.dispatchEvent(new Event('selectionchange'));
+        }, item);
+        await page.locator('#aiSelectionAddEudic').click();
+        if (item.blocked) {
+            assert.equal(await page.locator('#eudicContextOverlay').isVisible(), false, item.name);
+            await page.evaluate(() => getSelection().removeAllRanges());
+            continue;
+        }
+        await page.locator('#eudicContextOverlay').waitFor({ state: 'visible' });
+        if (item.frameTime) {
+            await page.waitForFunction(time => document.querySelector('#eudicFrame output').textContent === time, item.frameTime);
+            await assertColor(page, item.color);
+        }
+        assert.equal(await page.locator('#eudicContextSurfaceWord').innerText(), item.surface, item.name);
+        if (item.edited) await page.locator('#eudicContextCurrent').fill(item.edited);
+        if (item.invalid) {
+            assert.equal(await page.locator('#eudicContextSubmit').isDisabled(), true, item.name);
+            assert.equal(await page.locator('#eudicContextPreview strong').count(), 0, item.name);
+            await page.locator('#eudicContextReset').click();
+            assert.equal(await page.locator('#eudicContextSubmit').isEnabled(), true, item.name + ' restore');
+            await page.locator('#eudicContextCancel').click();
+            continue;
+        }
+        const marked = await page.locator('#eudicContextPreview').evaluate(el => Array.from(el.childNodes).map(node =>
+            node.nodeName === 'STRONG' ? '**' + node.textContent + '**' : node.textContent).join(''));
+        assert.equal(marked, item.previewMarked || item.marked, item.name + ' preview');
+        const entry = await page.locator('#eudicContextEntryWord').inputValue();
+        if (item.entry) assert.equal(entry, item.entry, item.name + ' preserves actual selection');
+        await page.evaluate(() => Object.assign(testBook, { word: null, note: null, requests: [] }));
+        await page.locator('#eudicContextSubmit').click();
+        await page.locator('#eudicContextOverlay').waitFor({ state: 'hidden' });
+        const published = await page.evaluate(() => ({ word: testBook.word, note: testBook.note, requests: testBook.requests }));
+        assert.equal(published.word, entry.toLowerCase(), item.name + ' entry');
+        assert.ok(published.note.includes('> ' + item.marked), item.name + ' actual note: ' + published.note.slice(0, 250));
+        assert.deepEqual(published.requests, ['GET word', 'POST note', 'GET note', 'POST word', 'GET word'], item.name);
+    }
+    const htmlCases = [
+        { html: 'Go &amp; watch <b>GO</b> again, then go.', selector: 'b', marked: 'Go & watch **GO** again, then go.', entry: 'GO' },
+        { html: 'I will get<br><i>up</i> and sing.', selector: 'i', mouse: true, marked: 'I will get **up** and sing.', entry: 'up' },
+        { html: 'I will get<br><i>up</i> and sing.', selector: 'i', phrase: true, marked: 'I will **get up** and sing.', entry: 'get up' },
+        { html: "She said 'go', then said '<b>go</b>'.", selector: 'b', mouse: true,
+            edited: "She said 'go', then said go.", marked: "She said 'go', then said **go**.", entry: 'go' },
+        { html: 'She said ‘go’, then said ‘<b>go</b>’.', selector: 'b', mouse: true,
+            edited: 'She said ‘go’, then said go.', marked: 'She said ‘go’, then said **go**.', entry: 'go' },
+        { html: "She said 'get <b>up</b>' now.", selector: 'b', mouse: true,
+            edited: 'She said get up now.', marked: 'She said get **up** now.', entry: 'up' },
+        { html: 'She said ‘get <b>up</b>’ now.', selector: 'b', mouse: true,
+            edited: 'She said get up now.', marked: 'She said get **up** now.', entry: 'up' },
+        { html: 'We keep <b>mergin’</b> mind with body.', selector: 'b', mouse: true,
+            marked: 'We keep **mergin’** mind with body.', entry: 'mergin' },
+        { html: "Tell 'em we're <b>mergin'</b> mind with body.", selector: 'b', mouse: true,
+            marked: "Tell 'em we're **mergin'** mind with body.", entry: 'mergin' },
+        { html: "He said '<b>don't</b>' now.", selector: 'b', mouse: true,
+            edited: "He said don't now.", marked: "He said **don't** now.", entry: "don't" },
+        { html: "We <b>have</b> time, but they haven't time.", selector: 'b', mouse: true,
+            marked: "We **have** time, but they haven't time.", entry: 'have' }
+    ];
+    for (const merged of [false, true]) for (const item of htmlCases) {
+        await page.locator('#textLength').fill(merged ? '100' : '1');
+        await page.locator('#subtitles .subtitle').evaluateAll(rows => rows.forEach(row => row.dataset.previousSelectionCase = '1'));
+        await page.locator('#videoFile').setInputFiles({ name: 'visible-text.srt', mimeType: 'text/plain', buffer: Buffer.from(
+            '1\n00:00:00,000 --> 00:00:01,000\nGo before.\n\n'
+            + '2\n00:00:01,000 --> 00:00:03,000\n' + item.html + '\n\n'
+            + '3\n00:00:03,000 --> 00:00:05,000\nGo after.\n\n'
+        ) });
+        await page.waitForFunction(selector => document.querySelector('#subtitles ' + selector) && !document.querySelector('#subtitles .subtitle').dataset.previousSelectionCase, item.selector);
+        if (item.mouse) await page.locator('#subtitles ' + item.selector).dblclick();
+        else await page.evaluate(item => {
+            const element = document.querySelector('#subtitles ' + item.selector);
+            const node = element.firstChild;
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            if (item.phrase) {
+                const first = element.previousSibling.previousSibling;
+                range.setStart(first, first.textContent.indexOf('get'));
+            }
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+            document.dispatchEvent(new Event('selectionchange'));
+        }, item);
+        await page.locator('#aiSelectionAddEudic').click();
+        await page.locator('#eudicContextOverlay').waitFor({ state: 'visible' });
+        assert.equal(await page.locator('#eudicContextEntryWord').inputValue(), item.entry);
+        if (item.edited) await page.locator('#eudicContextCurrent').fill((merged ? 'Go before.，' : '') + item.edited + (merged ? '，Go after.' : ''));
+        const expected = (merged ? 'Go before.，' : '') + item.marked + (merged ? '，Go after.' : '');
+        const actual = await page.locator('#eudicContextPreview').evaluate(el => Array.from(el.childNodes).map(node =>
+            node.nodeName === 'STRONG' ? '**' + node.textContent + '**' : node.textContent).join(''));
+        assert.equal(actual, expected, 'HTML visible text, merge=' + merged);
+        await page.waitForFunction(() => document.querySelector('#eudicFrame output').textContent === '0:02.100');
+        await page.evaluate(() => Object.assign(testBook, { word: null, note: null, requests: [] }));
+        await page.locator('#eudicContextSubmit').click();
+        await page.locator('#eudicContextOverlay').waitFor({ state: 'hidden' });
+        assert.ok((await page.evaluate(() => testBook.note)).includes(expected.replace('&', '&amp;')), 'HTML note, merge=' + merged);
+    }
+    await page.locator('#textLength').fill('1');
+    await page.evaluate(() => Object.assign(testBook, { word: null, note: null, requests: [], ignoreWord: false }));
+    console.log((cases.length + htmlCases.length * 2) + ' selection/edit cases verified through the browser');
+}
+
+async function assertColor(page, expectedChannel) {
+    const color = await page.locator('#eudicFrame img').evaluate(async img => {
+        await img.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+        const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        const colors = [0, 0, 0];
+        for (let i = 0; i < pixels.length; i += 4) {
+            for (let c = 0; c < 3; c++) colors[c] += pixels[i + c];
+        }
+        return colors.map(sum => sum / (pixels.length / 4));
+    });
+    assert.ok(color[expectedChannel] > 240, String(color));
+    assert.ok(color.every((value, index) => index === expectedChannel || value < 10), String(color));
+}
+
+async function check(page, file, remote) {
+    await page.route(/^https?:/, route => {
+        // Emulate a directly opened DUFS video. All unrelated network calls stay offline.
+        if (route.request().url() === 'https://media.test/frame.webm') {
+            const body = fs.readFileSync(movie);
+            const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range || '');
+            const from = range ? Number(range[1]) : 0;
+            const end = range && range[2] ? Math.min(body.length - 1, Number(range[2])) : body.length - 1;
+            return route.fulfill({ status: range ? 206 : 200, body: body.subarray(from, end + 1), headers: {
+                'Access-Control-Allow-Origin': '*', 'Accept-Ranges': 'bytes', 'Content-Type': 'video/webm',
+                ...(range ? { 'Content-Range': 'bytes ' + from + '-' + end + '/' + body.length } : {})
+            } });
+        }
+        return route.abort();
+    });
+    await page.addInitScript(() => {
+        localStorage.setItem('EUDIC_STUDY_AUTHORIZATION_V1', 'NIS test');
+        const book = window.testBook = { word: null, note: null, requests: [], ignoreWord: false };
+        const bookUrl = 'https://api.frdic.com/api/open/v1/studylist/';
+        const original = window.fetch;
+        window.fetch = async (url, options) => {
+            const path = String(url).split('?')[0];
+            if (path === bookUrl + 'word' || path === bookUrl + 'note') {
+                const field = path.slice(bookUrl.length);
+                book.requests.push(options.method + ' ' + field);
+                if (options.method === 'GET') {
+                    if (field === 'note' && book.note !== null) {
+                        return Response.json({ data: { note: '<!--meta files {"image_list":[]} -->' + book.note } });
+                    }
+                    return Response.json({ data: book[field] === null ? null : { [field]: book[field] } });
+                }
+                if (field === 'note' || !book.ignoreWord) book[field] = JSON.parse(options.body)[field];
+                return Response.json({});
+            }
+            return original(url, options);
+        };
+    });
+    await page.goto(pathToFileURL(path.join(root, file)).href);
+    if (remote) {
+        await page.locator('#videoUrl').fill('https://media.test/frame.webm');
+        await page.locator('#loadVideoUrl').click();
+    } else await page.locator('#videoFile').setInputFiles(movie);
+    await page.waitForFunction(() => document.querySelector('#video').readyState >= 2);
+    await page.locator('#videoFile').setInputFiles(cueFile);
+    await page.waitForFunction(() => document.querySelectorAll('#subtitles .subtitle').length === 2);
+    await page.locator('#textLength').fill('40');
+    await page.waitForFunction(() => document.querySelectorAll('#subtitles .subtitle').length === 1);
+    await page.locator('#subtitleDelay').click();
+    await page.locator('#video').evaluate(async video => {
+        video.pause();
+        const done = new Promise(resolve => video.addEventListener('seeked', resolve, { once: true }));
+        video.currentTime = 5;
+        await done;
+        window.mainSeeks = 0;
+        video.addEventListener('seeking', () => window.mainSeeks++);
+    });
+    await openWord(page);
+    const preview = page.locator('#eudicFrame img');
+    await preview.waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#eudicFrame output').innerText(), '0:02.200');
+    await assertColor(page, 1);
+    await page.locator('[data-frame="change"]').click();
+    await page.locator('#eudicFrame [type=range]').evaluate(slider => {
+        slider.value = '1.4';
+        slider.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.waitForFunction(() => document.querySelector('#eudicFrame output').textContent === '0:01.400');
+    await assertColor(page, 0);
+    const wanted = await preview.evaluate(async img => window.sha256(await (await fetch(img.src)).arrayBuffer()));
+    const entry = remote ? 'went' : 'going';
+    await page.locator('#eudicContextEntryWord').fill(entry);
+    await page.locator('#eudicContextSubmit').click();
+    await page.locator('#eudicContextOverlay').waitFor({ state: 'hidden' });
+    const data = await page.evaluate(async () => {
+        const template = document.createElement('template');
+        template.innerHTML = testBook.note;
+        const image = template.content.querySelector('img');
+        return { word: testBook.word, note: testBook.note,
+            imageSha256: sha256(await (await fetch(image.src)).arrayBuffer()),
+            requests: testBook.requests.slice(), seeks: mainSeeks, paused: document.querySelector('#video').paused };
+    });
+    assert.equal(data.imageSha256, wanted);
+    assert.equal(data.word, entry);
+    assert.match(data.note, /\*\*Go\*\*/);
+    assert.match(data.note, /First &amp; last\./);
+    assert.doesNotMatch(data.note, /<\/?[bi]>/);
+    assert.doesNotMatch(data.note, /0:01\.400/);
+    assert.equal(data.seeks, 0);
+    assert.equal(data.paused, true);
+    assert.deepEqual(data.requests, ['GET word', 'POST note', 'GET note', 'POST word', 'GET word']);
+    await openWord(page);
+    assert.equal(await page.locator('[data-frame="include"]').isChecked(), true);
+    await page.locator('#eudicContextCancel').click();
+    await page.locator('#textLength').fill('1');
+    await page.locator('#videoFile').setInputFiles({ name: 'context-layout.srt', mimeType: 'text/plain', buffer: Buffer.from(
+        '1\n00:00:00,000 --> 00:00:01,000\nYou wound up in the hospital.\n\n'
+        + '2\n00:00:01,000 --> 00:00:03,000\nGo on with the current sentence.\n\n'
+        + '3\n00:00:03,000 --> 00:00:05,000\nI am really, really sorry.\n\n'
+    ) });
+    await page.waitForFunction(() => document.querySelectorAll('#subtitles .subtitle').length === 3);
+    await openWord(page);
+    await preview.waitFor({ state: 'visible' });
+    // The video fixture is only 96x54. Exercise layout with an HD-sized preview.
+    await preview.evaluate(async img => {
+        await img.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = 1280;
+        canvas.height = 720;
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        img.src = canvas.toDataURL('image/jpeg');
+        await img.decode();
+    });
+    const originalViewport = page.viewportSize();
+    for (const viewport of remote ? [{ width: 390, height: 844 }, { width: 390, height: 667 }]
+        : [{ width: 1280, height: 720 }, { width: 1024, height: 768 }, { width: 1920, height: 1080 },
+            { width: 701, height: 768 }, { width: 700, height: 768 }]) {
+        await page.setViewportSize(viewport);
+        const layout = await page.evaluate(() => {
+            const body = document.querySelector('.eudic-context-body');
+            const selectors = ['#eudicContextEntryWord', '.eudic-context-row.is-current', '#eudicFrame', '#eudicContextPreviousRow', '#eudicContextNextRow'];
+            const bounds = selectors.map(selector => {
+                const rect = document.querySelector(selector).getBoundingClientRect();
+                return { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right };
+            });
+            const toolbar = document.querySelector('.eudic-frame-toolbar');
+            return { bounds, image: document.querySelector('#eudicFrame img').getBoundingClientRect().toJSON(),
+                controls: { left: toolbar.firstElementChild.getBoundingClientRect().left, right: toolbar.lastElementChild.getBoundingClientRect().right },
+                body: body.getBoundingClientRect().toJSON(), scrollTop: body.scrollTop,
+                overflowX: body.scrollWidth - body.clientWidth, resize: getComputedStyle(document.querySelector('#eudicContextDialog')).resize };
+        });
+        assert.equal(layout.scrollTop, 0);
+        assert.equal(layout.resize, 'none');
+        assert.ok(layout.overflowX <= 1);
+        assert.ok(layout.bounds[0].bottom <= layout.bounds[1].top);
+        if (viewport.width > 700) {
+            assert.ok(Math.abs(layout.bounds[1].top - layout.bounds[2].top) <= 1);
+            assert.ok(Math.abs(layout.bounds[1].bottom - layout.bounds[2].bottom) <= 1);
+            assert.ok(layout.bounds[1].right <= layout.bounds[2].left);
+            assert.ok(Math.abs(layout.bounds[3].top - layout.bounds[4].top) <= 1);
+            assert.ok(layout.bounds[3].right <= layout.bounds[4].left);
+            assert.ok(Math.max(layout.bounds[1].bottom, layout.bounds[2].bottom) <= layout.bounds[3].top);
+        } else {
+            for (let i = 1; i < layout.bounds.length; i++) assert.ok(layout.bounds[i - 1].bottom <= layout.bounds[i].top);
+        }
+        assert.ok(layout.image.top >= layout.body.top);
+        assert.ok(layout.image.bottom <= layout.body.bottom + 1, JSON.stringify({ viewport, layout }));
+        assert.ok(Math.abs((layout.controls.left + layout.controls.right) / 2 - (layout.image.left + layout.image.right) / 2) <= 1);
+    }
+    await page.setViewportSize(originalViewport);
+    await page.locator('#eudicContextCurrent').fill('Go changed.');
+    await page.locator('#eudicContextReset').click();
+    assert.equal(await page.locator('#eudicContextCurrent').inputValue(), 'Go on with the current sentence.');
+    await page.evaluate(() => Object.assign(window.testBook, { word: null, note: null, requests: [] }));
+    await page.locator('#eudicContextSubmit').click();
+    await page.locator('#eudicContextOverlay').waitFor({ state: 'hidden' });
+    const contextNote = await page.evaluate(() => testBook.note);
+    assert.ok(contextNote.includes('> You wound up in the hospital.\n'
+        + '> **Go** on with the current sentence.\n'
+        + '> I am really, really sorry.'));
+    await page.locator('#textLength').fill('40');
+    for (const [surface, edited] of [["mergin'", "mergin'"], ['mergin’', 'mergin’'], ['mergin’', "mergin'"], ['don’t', 'don’t']]) {
+        const contraction = surface === 'don’t';
+        const sentence = contraction ? 'I don’t know.' : String.raw`{\an8}It’s just the process itself of ${surface} mind with body`;
+        await page.locator('#videoFile').setInputFiles({ name: 'apostrophes.srt', mimeType: 'text/plain',
+            buffer: Buffer.from('1\n00:00:01,000 --> 00:00:03,000\n' + sentence + '\n\n') });
+        await page.waitForFunction(text => document.querySelector('#subtitles .subtitle')?.textContent === text, sentence);
+        await page.evaluate(word => {
+            const node = document.querySelector('#subtitles .subtitle').firstChild;
+            const start = node.textContent.indexOf(word);
+            const range = document.createRange();
+            range.setStart(node, start);
+            range.setEnd(node, start + 5);
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+            document.dispatchEvent(new Event('selectionchange'));
+        }, surface);
+        await page.locator('#aiSelectionAddEudic').click();
+        await page.locator('#eudicContextOverlay').waitFor({ state: 'visible' });
+        assert.equal(await page.locator('#eudicContextEntryWord').inputValue(), contraction ? "don't" : 'mergi');
+        assert.equal(await page.locator('#eudicContextSubmit').isEnabled(), true);
+        const entryWord = contraction ? "don't" : 'merging';
+        await page.locator('#eudicContextEntryWord').fill(entryWord);
+        if (edited !== surface) await page.locator('#eudicContextCurrent').fill(sentence.replace(surface, edited));
+        assert.equal(await page.locator('#eudicContextSubmit').isEnabled(), true);
+        assert.equal(await page.locator('#eudicContextPreview strong').innerText(), edited);
+        await page.waitForFunction(() => document.querySelector('#eudicFrame output').textContent === '0:02.100');
+        await page.evaluate(() => Object.assign(window.testBook, { word: null, note: null, requests: [] }));
+        await page.locator('#eudicContextSubmit').click();
+        await page.locator('#eudicContextOverlay').waitFor({ state: 'hidden' });
+        const published = await page.evaluate(() => ({ word: testBook.word, note: testBook.note, requests: testBook.requests }));
+        assert.equal(published.word, entryWord);
+        assert.ok(published.note.includes('**' + edited + '**'));
+        assert.deepEqual(published.requests, ['GET word', 'POST note', 'GET note', 'POST word', 'GET word']);
+    }
+    const json = { diarization_info: [], video_duration: 6, asr_info: [{
+        text: '  Go Go Go Go', start: 0, end: 6,
+        words: [0, 1, 2, 4].map(t => ({ word: 'Go', start: t, end: t + 0.4 }))
+    }] };
+    await page.locator('#videoFile').setInputFiles({ name: 'words.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(json)) });
+    await page.waitForFunction(() => document.querySelectorAll('.subtitle-word').length === 4);
+    await page.locator('#video').evaluate(async video => {
+        video.currentTime = 0.2;
+        await new Promise(resolve => video.addEventListener('seeked', resolve, { once: true }));
+        video.playbackRate = 0.5;
+        await video.play();
+        window.mainSeeks = 0;
+    });
+    await page.evaluate(() => {
+        const original = HTMLCanvasElement.prototype.toBlob;
+        HTMLCanvasElement.prototype.toBlob = function (callback) {
+            HTMLCanvasElement.prototype.toBlob = original;
+            callback(null);
+        };
+    });
+    await openWord(page, 3);
+    await page.locator('[data-frame="retry"]').waitFor({ state: 'visible' });
+    await page.locator('#eudicContextSubmit').click();
+    assert.equal(await page.locator('#eudicContextOverlay').isVisible(), true);
+    await page.locator('[data-frame="retry"]').click();
+    await page.waitForFunction(() => document.querySelector('#eudicFrame output').textContent === '0:04.300');
+    await assertColor(page, 2);
+    assert.match(await page.locator('#eudicContextWordStatus').innerText(), /第 4 处/);
+    const playing = await page.locator('#video').evaluate(video => {
+        const state = { paused: video.paused, time: video.currentTime, seeks: window.mainSeeks };
+        video.pause();
+        return state;
+    });
+    assert.equal(playing.paused, false);
+    assert.equal(playing.seeks, 0);
+    assert.ok(playing.time < 4, 'main player stayed in its own scene');
+    await page.locator('[data-frame="include"]').uncheck();
+    assert.equal(await preview.isVisible(), false);
+    await page.locator('#eudicContextCancel').click();
+    await openWord(page, 1, 2);
+    await page.waitForFunction(() => document.querySelector('#eudicFrame output').textContent === '0:01.800');
+    assert.equal((await page.locator('#eudicContextEntryWord').inputValue()).toLowerCase(), 'go go');
+    await page.locator('#eudicContextCancel').click();
+    json.asr_info = [{ text: 'Hello… world.', start: 1, end: 5, words: [
+        { word: 'Hello', start: 1, end: 1.5 },
+        { word: '...', start: 1.5, end: 1.7 },
+        { word: ' world.', start: 4, end: 4.5 }
+    ] }];
+    await page.locator('#videoFile').setInputFiles({ name: 'punctuation.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(json)) });
+    await page.waitForFunction(() => document.querySelectorAll('.subtitle-word').length === 3);
+    await page.locator('.subtitle-word').last().dblclick();
+    await page.locator('#aiSelectionAddEudic').click();
+    await page.locator('#eudicContextOverlay').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#eudicContextEntryWord').inputValue(), 'world');
+    assert.equal(await page.locator('#eudicContextPreview strong').innerText(), 'world');
+    await page.waitForFunction(() => document.querySelector('#eudicFrame output').textContent === '0:03.100');
+    await page.locator('#eudicContextCancel').click();
+    json.asr_info[0].text = 'Hello… Go Go.';
+    json.asr_info[0].words.splice(2, 1, { word: ' Go', start: 2, end: 2.5 }, { word: ' Go.', start: 4, end: 4.5 });
+    await page.locator('#videoFile').setInputFiles({ name: 'repeated.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(json)) });
+    await page.waitForFunction(() => document.querySelectorAll('.subtitle-word').length === 4);
+    for (const index of [2, 3]) {
+        await page.locator('.subtitle-word').nth(index).dblclick();
+        await page.locator('#aiSelectionAddEudic').click();
+        await page.locator('#eudicContextOverlay').waitFor({ state: 'visible' });
+        assert.equal(await page.locator('#eudicContextEntryWord').inputValue(), 'Go');
+        assert.match(await page.locator('#eudicContextWordStatus').innerText(), new RegExp('第 ' + (index - 1) + ' 处'));
+        await page.waitForFunction(() => document.querySelector('#eudicFrame output').textContent === '0:03.100');
+        await page.locator('#eudicContextCancel').click();
+    }
+    json.asr_info = [{ text: 'Go Go… now', start: 1, end: 5, words: [
+        { word: 'Go', start: 1, end: 1.4 },
+        { word: 'Go', start: 2, end: 2.4 },
+        { word: '...', start: 2.4, end: 2.6 },
+        { word: 'now', start: 4, end: 4.5 }
+    ] }];
+    await page.locator('#videoFile').setInputFiles({ name: 'joined-words.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(json)) });
+    await page.waitForFunction(() => document.querySelectorAll('.subtitle-word').length === 4 && document.querySelector('#subtitles .subtitle').textContent.startsWith('GoGo'));
+    const secondGo = await page.locator('.subtitle-word').nth(1).boundingBox();
+    await page.mouse.move(secondGo.x + 0.3, secondGo.y + secondGo.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(secondGo.x + secondGo.width - 0.3, secondGo.y + secondGo.height / 2, { steps: 8 });
+    await page.mouse.up();
+    assert.equal(await page.evaluate(() => getSelection().toString()), 'Go');
+    await page.locator('#aiSelectionAddEudic').click();
+    await page.locator('#eudicContextOverlay').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#eudicContextEntryWord').inputValue(), 'Go');
+    assert.match(await page.locator('#eudicContextWordStatus').innerText(), /第 2 处/);
+    await page.waitForFunction(() => document.querySelector('#eudicFrame output').textContent === '0:03.100');
+    await page.locator('#eudicContextCancel').click();
+    json.asr_info = [{ text: 'He needs help because he fell at the café.', start: 1, end: 5,
+        words: ['He', ' needs', ' help', ' because', ' he', ' fell', ' at', ' the', ' cafe.']
+            .map((word, index) => ({ word, start: 1 + index * 0.4, end: 1.2 + index * 0.4 })) }];
+    await page.locator('#videoFile').setInputFiles({ name: 'partial-word.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(json)) });
+    await page.waitForFunction(() => document.querySelectorAll('.subtitle-word').length === 9);
+    await page.evaluate(() => {
+        const node = document.querySelectorAll('.subtitle-word')[2].firstChild;
+        const start = node.textContent.indexOf('help');
+        const range = document.createRange();
+        range.setStart(node, start);
+        range.setEnd(node, start + 2);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+        document.dispatchEvent(new Event('selectionchange'));
+    });
+    await page.locator('#aiSelectionAddEudic').click();
+    await page.locator('#eudicContextOverlay').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#eudicContextEntryWord').inputValue(), 'he');
+    assert.equal(await page.locator('#eudicContextSurfaceWord').innerText(), 'help');
+    assert.equal(await page.locator('#eudicContextPreview strong').innerText(), 'help');
+    await page.locator('#eudicContextEntryWord').fill('help');
+    await page.evaluate(() => Object.assign(window.testBook, { word: null, note: null, requests: [] }));
+    await page.locator('#eudicContextSubmit').click();
+    await page.locator('#eudicContextOverlay').waitFor({ state: 'hidden' });
+    const partialNote = await page.evaluate(() => ({ word: testBook.word, note: testBook.note, requests: testBook.requests }));
+    assert.equal(partialNote.word, 'help');
+    assert.ok(partialNote.note.includes('He needs **help** because he fell at the café.'));
+    assert.deepEqual(partialNote.requests, ['GET word', 'POST note', 'GET note', 'POST word', 'GET word']);
+    json.asr_info = [{ text: 'Go Go Go… now', start: 1, end: 5,
+        words: ['Go', 'Go', 'Go', '...', 'now'].map((word, index) => ({ word, start: 1 + index * 0.5, end: 1.2 + index * 0.5 })) }];
+    await page.locator('#videoFile').setInputFiles({ name: 'partial-repeated-word.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(json)) });
+    await page.waitForFunction(() => document.querySelectorAll('.subtitle-word').length === 5);
+    await page.evaluate(() => {
+        const node = document.querySelectorAll('.subtitle-word')[2].firstChild;
+        const range = document.createRange();
+        range.setStart(node, 1);
+        range.setEnd(node, 2);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+        document.dispatchEvent(new Event('selectionchange'));
+    });
+    await page.locator('#aiSelectionAddEudic').click();
+    await page.locator('#eudicContextOverlay').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#eudicContextEntryWord').inputValue(), 'o');
+    assert.equal(await page.locator('#eudicContextSurfaceWord').innerText(), 'Go');
+    assert.match(await page.locator('#eudicContextWordStatus').innerText(), /第 3 处/);
+    await page.locator('#eudicContextCancel').click();
+    json.asr_info = [{ text: 'Go now.', start: 1, end: 5, words: [
+        { word: ' Go', start: 1, end: 2 },
+        { word: ' now.', start: 3, end: 5 }
+    ] }];
+    await page.locator('#videoFile').setInputFiles({ name: 'leading-space.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(json)) });
+    await page.waitForFunction(() => document.querySelectorAll('.subtitle-word').length === 2);
+    await page.evaluate(() => {
+        const word = document.querySelector('.subtitle-word').firstChild;
+        const range = document.createRange();
+        range.setStart(word, 0);
+        range.setEnd(word, word.textContent.length);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+        document.dispatchEvent(new Event('selectionchange'));
+    });
+    await page.locator('#aiSelectionAddEudic').click();
+    await page.locator('#eudicContextOverlay').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#eudicContextEntryWord').inputValue(), 'Go');
+    assert.equal(await page.locator('#eudicContextPreview strong').innerText(), 'Go');
+    await page.waitForFunction(() => document.querySelector('#eudicFrame output').textContent === '0:01.600');
+    await page.locator('#eudicContextCancel').click();
+    json.asr_info = [{ text: 'İstanbul is nice.', start: 1, end: 5, words: [
+        { word: 'İstanbul', start: 1, end: 1.8 },
+        { word: ' is', start: 2, end: 2.5 },
+        { word: ' nice.', start: 3, end: 5 }
+    ] }];
+    await page.locator('#videoFile').setInputFiles({ name: 'unicode.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(json)) });
+    await page.waitForFunction(() => document.querySelectorAll('.subtitle-word').length === 3);
+    await page.locator('.subtitle-word').nth(1).dblclick();
+    await page.locator('#aiSelectionAddEudic').click();
+    await page.locator('#eudicContextOverlay').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#eudicContextEntryWord').inputValue(), 'is');
+    await page.waitForFunction(() => document.querySelector('#eudicFrame output').textContent === '0:02.350');
+    await page.evaluate(() => Object.assign(window.testBook, { word: null, note: null, requests: [] }));
+    await page.locator('#eudicContextSubmit').click();
+    await page.locator('#eudicContextOverlay').waitFor({ state: 'hidden' });
+    const unicodeNote = await page.evaluate(() => ({ word: testBook.word, note: testBook.note, requests: testBook.requests }));
+    assert.equal(unicodeNote.word, 'is');
+    assert.match(unicodeNote.note, /İstanbul \*\*is\*\* nice\./);
+    assert.deepEqual(unicodeNote.requests, ['GET word', 'POST note', 'GET note', 'POST word', 'GET word']);
+    json.asr_info = [{ text: 'İstanbul a café.', start: 1, end: 5, words: [
+        { word: 'İstanbul', start: 1, end: 1.8 },
+        { word: ' a', start: 2, end: 2.5 },
+        { word: ' cafe.', start: 3, end: 5 }
+    ] }];
+    await page.locator('#videoFile').setInputFiles({ name: 'unicode-fallback.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(json)) });
+    await page.waitForFunction(() => document.querySelector('#subtitles .transparent-sentence')?.textContent === 'İstanbul a café.');
+    await page.locator('.subtitle-word').nth(1).dblclick();
+    await page.locator('#aiSelectionAddEudic').click();
+    await page.locator('#eudicContextOverlay').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#eudicContextEntryWord').inputValue(), 'a');
+    assert.equal(await page.locator('#eudicContextPreview strong').innerText(), 'a');
+    await page.waitForFunction(() => document.querySelector('#eudicFrame output').textContent === '0:03.100');
+    await page.evaluate(() => Object.assign(window.testBook, { word: null, note: null, requests: [] }));
+    await page.locator('#eudicContextSubmit').click();
+    await page.locator('#eudicContextOverlay').waitFor({ state: 'hidden' });
+    const fallbackNote = await page.evaluate(() => ({ word: testBook.word, note: testBook.note, requests: testBook.requests }));
+    assert.equal(fallbackNote.word, 'a');
+    assert.match(fallbackNote.note, /İstanbul \*\*a\*\* café\./);
+    assert.deepEqual(fallbackNote.requests, ['GET word', 'POST note', 'GET note', 'POST word', 'GET word']);
+    await checkSelectionCases(page);
+    json.asr_info = [{ text: 'Go now.', start: 1, end: 5, words: [
+        { word: 'Go', start: 1, end: 2 },
+        { word: ' now.', start: 4, end: 4 }
+    ] }];
+    await page.locator('#videoFile').setInputFiles({ name: 'zero-duration.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(json)) });
+    await page.waitForFunction(() => document.querySelectorAll('.subtitle-word').length === 2);
+    const clickToPlay = await page.locator('#clickToPlay').isChecked();
+    await page.locator('#clickToPlay').uncheck();
+    await page.locator('.subtitle-word').nth(1).click();
+    await page.waitForFunction(() => Math.abs(document.querySelector('#video').currentTime - 4.1) < 0.01);
+    await page.locator('.subtitle-word').nth(1).dblclick();
+    await page.locator('#aiSelectionAddEudic').click();
+    await page.locator('#eudicContextOverlay').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#eudicContextEntryWord').inputValue(), 'now');
+    await page.waitForFunction(() => document.querySelector('#eudicFrame output').textContent === '0:03.100');
+    await page.locator('#eudicContextCancel').click();
+    if (clickToPlay) await page.locator('#clickToPlay').check();
+    json.asr_info = [{ text: 'Go again.', start: 2, end: 4 }];
+    await page.locator('#videoFile').setInputFiles({ name: 'rows.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(json)) });
+    await page.waitForFunction(() => document.querySelector('#subtitles .subtitle')?.firstChild.textContent === 'Go again.');
+    await openWord(page);
+    await page.waitForFunction(() => document.querySelector('#eudicFrame output').textContent === '0:03.100');
+    await assertColor(page, 1);
+    await page.locator('#eudicContextCancel').click();
+    await page.locator('#video').evaluate(video => { video.removeAttribute('src'); video.load(); });
+    await openWord(page);
+    assert.equal(await page.locator('#eudicFrame').isVisible(), false);
+    const textOnlyWidth = await page.locator('.eudic-context-primary').evaluate(group => ({
+        group: group.getBoundingClientRect().width,
+        current: group.querySelector('.is-current').getBoundingClientRect().width
+    }));
+    assert.ok(Math.abs(textOnlyWidth.group - textOnlyWidth.current) <= 1);
+    await page.locator('#eudicContextEntryWord').fill('go');
+    await page.evaluate(() => Object.assign(window.testBook, { note: 'my previous note', requests: [], ignoreWord: true }));
+    await page.locator('#eudicContextSubmit').click();
+    const error = page.locator('#eudicContextError');
+    await error.waitFor({ state: 'visible' });
+    assert.match(await error.innerText(), /笔记已保存/);
+    assert.equal(await page.locator('#eudicContextSubmit').isEnabled(), true);
+    assert.equal(await page.locator('#eudicContextEntryWord').inputValue(), 'go');
+    const failed = await page.evaluate(() => window.testBook);
+    assert.match(failed.note, /\*\*Go\*\*/);
+    assert.deepEqual(failed.requests, [
+        'GET word', 'POST note', 'GET note', 'POST word', 'GET word',
+        'POST word', 'GET word', 'POST word', 'GET word'
+    ]);
+    await page.evaluate(() => Object.assign(window.testBook, { ignoreWord: false, requests: [] }));
+    await page.locator('#eudicContextSubmit').click();
+    await page.locator('#eudicContextOverlay').waitFor({ state: 'hidden' });
+    assert.deepEqual(await page.evaluate(() => window.testBook.requests), ['GET word', 'POST word', 'GET word']);
+    console.log(file + ' (' + (remote ? 'remote' : 'local') + ') frame preview, selection and publication passed');
+}
+
+(async () => {
+    const browser = await chromium.launch({ channel: 'chrome', headless: true });
+    try {
+        for (const [file, remote] of [['subtitle_video_player.html', false], ['subtitle_video_player.single.html', true]]) {
+            const page = await browser.newPage(remote ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : {});
+            try { await check(page, file, remote); } finally { await page.close(); }
+        }
+    } finally { await browser.close(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });

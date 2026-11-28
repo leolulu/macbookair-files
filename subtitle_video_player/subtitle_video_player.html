@@ -2296,7 +2296,7 @@
 
         .eudic-context-dialog {
             width: min(640px, calc(100vw - 36px));
-            max-height: min(82vh, 720px);
+            max-height: 92vh;
             display: flex;
             flex-direction: column;
             overflow: hidden;
@@ -2354,9 +2354,16 @@
             margin-bottom: 10px;
         }
 
+        .eudic-context-entry-heading {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-bottom: 6px;
+        }
+
         .eudic-context-entry label {
             display: block;
-            margin-bottom: 6px;
             color: #343d50;
             font-size: 13.5px;
             font-weight: 650;
@@ -2408,7 +2415,6 @@
             align-items: center;
             gap: 6px;
             min-width: 0;
-            margin-bottom: 7px;
             color: #6f788a;
             font-size: 13px;
         }
@@ -2430,7 +2436,7 @@
         }
 
         .eudic-context-source {
-            margin-bottom: 15px;
+            margin-top: 10px;
             overflow: hidden;
             color: #788193;
             font-size: 12.5px;
@@ -2443,7 +2449,6 @@
             align-items: flex-start;
             justify-content: space-between;
             gap: 12px;
-            margin-bottom: 9px;
         }
 
         .eudic-context-section-title {
@@ -2479,6 +2484,13 @@
         }
 
         .eudic-context-rows {
+            display: flex;
+            flex-direction: column;
+            gap: 9px;
+        }
+
+        .eudic-context-primary,
+        .eudic-context-neighbours {
             display: flex;
             flex-direction: column;
             gap: 9px;
@@ -2542,6 +2554,13 @@
         .eudic-context-word-status {
             color: #26855c;
             font-size: 11.5px;
+        }
+
+        .eudic-context-current-tools {
+            display: flex;
+            align-items: center;
+            flex: 0 0 auto;
+            gap: 8px;
         }
 
         .eudic-context-word-status[data-state="error"] {
@@ -2616,6 +2635,19 @@
             background: #fafbfe;
         }
 
+        .eudic-frame {
+            margin: 0;
+            padding: 8px 12px;
+            border: 1px solid #dbe5f1;
+            border-radius: 10px;
+            min-width: 0;
+        }
+        .eudic-frame [hidden], .eudic-frame[hidden] { display: none; }
+        .eudic-frame label, .eudic-frame button { cursor: pointer; }
+        .eudic-frame-toolbar { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; }
+        .eudic-frame img { display: block; max-width: 100%; max-height: min(180px, 22vh); margin: 6px auto; }
+        .eudic-frame output { color: #788193; font-size: 12px; font-variant-numeric: tabular-nums; }
+        .eudic-frame input[type=range]:not([hidden]) { display: block; width: 100%; margin: 8px 0; }
         .eudic-context-error {
             margin-bottom: 8px;
             color: #bd3d42;
@@ -2852,6 +2884,43 @@
             opacity: 0.65;
         }
 
+        @media (min-width: 701px) {
+            .eudic-context-dialog {
+                width: min(1040px, calc(100vw - 36px));
+            }
+
+            .eudic-context-primary,
+            .eudic-context-neighbours {
+                flex-direction: row;
+                gap: 12px;
+            }
+
+            .eudic-context-primary > *,
+            .eudic-context-neighbours > * {
+                flex: 1 1 0;
+                min-width: 0;
+            }
+
+            .eudic-context-primary > .is-current {
+                display: flex;
+                flex-direction: column;
+            }
+
+            .eudic-context-primary > .is-current textarea {
+                flex: 1 1 auto;
+                max-height: none;
+            }
+
+            .eudic-context-current-label {
+                min-width: 0;
+                overflow-wrap: anywhere;
+            }
+
+            .eudic-frame img {
+                max-height: min(220px, 25vh);
+            }
+        }
+
         @media (max-width: 700px) {
             .eudic-context-overlay {
                 align-items: flex-end;
@@ -3085,53 +3154,73 @@
             </header>
             <div class="eudic-context-body">
                 <div class="eudic-context-entry">
-                    <label for="eudicContextEntryWord">要添加的词条</label>
+                    <div class="eudic-context-entry-heading">
+                        <label for="eudicContextEntryWord">要添加的词条</label>
+                        <div class="eudic-context-summary">
+                            <span>字幕原词：</span>
+                            <span id="eudicContextSurfaceWord" class="eudic-context-surface-word"></span>
+                        </div>
+                    </div>
                     <input id="eudicContextEntryWord" type="text" autocomplete="off" spellcheck="false" aria-describedby="eudicContextEntryHelp">
                     <span id="eudicContextEntryHelp" class="eudic-context-entry-help">可修改为原形，例如 tried → try</span>
                 </div>
-                <div class="eudic-context-summary">
-                    <span>字幕中出现：</span>
-                    <span id="eudicContextSurfaceWord" class="eudic-context-surface-word"></span>
+                <div class="eudic-context-rows">
+                    <div class="eudic-context-primary">
+                        <div class="eudic-context-row is-current">
+                            <div class="eudic-context-row-header">
+                                <span id="eudicContextCurrentLabel" class="eudic-context-current-label">当前句 · 需保留字幕原词</span>
+                                <div class="eudic-context-current-tools">
+                                    <span id="eudicContextWordStatus" class="eudic-context-word-status" data-state="success">原词已定位</span>
+                                    <button id="eudicContextReset" class="eudic-context-reset" type="button">恢复默认</button>
+                                </div>
+                            </div>
+                            <textarea id="eudicContextCurrent" rows="2" aria-label="当前句字幕"></textarea>
+                            <div class="eudic-context-preview">
+                                <span class="eudic-context-preview-label">保存预览</span>
+                                <span id="eudicContextPreview" class="eudic-context-preview-text"></span>
+                            </div>
+                        </div>
+                        <fieldset id="eudicFrame" class="eudic-frame" hidden aria-label="生词画面">
+                            <div class="eudic-frame-toolbar">
+                                <label class="eudic-context-include"><input type="checkbox" data-frame="include"> 附上画面</label>
+                                <output aria-label="预览时间"></output>
+                                <button type="button" class="eudic-context-reset" data-frame="change" aria-expanded="false">换一帧</button>
+                            </div>
+                            <input type="range" step="any" aria-label="在原字幕时间内选择画面" hidden>
+                            <img alt="将随生词保存的视频画面" hidden>
+                            <span role="status" aria-live="polite"></span>
+                            <button type="button" data-frame="retry" hidden>重试截图</button>
+                            <button type="button" data-frame="text" hidden>仅添加文字</button>
+                        </fieldset>
+                    </div>
+                    <div class="eudic-context-section-header">
+                        <div>
+                            <span class="eudic-context-section-title">相邻字幕（可选）</span>
+                            <span class="eudic-context-section-help">编辑或取消不需要的相邻字幕；保存时每条字幕合并为一行。</span>
+                        </div>
+                    </div>
+                    <div class="eudic-context-neighbours">
+                        <div id="eudicContextPreviousRow" class="eudic-context-row">
+                            <div class="eudic-context-row-header">
+                                <label class="eudic-context-include">
+                                    <input id="eudicContextPreviousInclude" type="checkbox" checked>
+                                    <span>上一句</span>
+                                </label>
+                            </div>
+                            <textarea id="eudicContextPrevious" rows="2" aria-label="上一句字幕"></textarea>
+                        </div>
+                        <div id="eudicContextNextRow" class="eudic-context-row">
+                            <div class="eudic-context-row-header">
+                                <label class="eudic-context-include">
+                                    <input id="eudicContextNextInclude" type="checkbox" checked>
+                                    <span>下一句</span>
+                                </label>
+                            </div>
+                            <textarea id="eudicContextNext" rows="2" aria-label="下一句字幕"></textarea>
+                        </div>
+                    </div>
                 </div>
                 <div id="eudicContextSource" class="eudic-context-source"></div>
-                <div class="eudic-context-section-header">
-                    <div>
-                        <span class="eudic-context-section-title">字幕语境</span>
-                        <span class="eudic-context-section-help">编辑内容，或取消不需要的相邻字幕；保存时每条字幕会合并为一行。</span>
-                    </div>
-                    <button id="eudicContextReset" class="eudic-context-reset" type="button">恢复默认</button>
-                </div>
-                <div class="eudic-context-rows">
-                    <div id="eudicContextPreviousRow" class="eudic-context-row">
-                        <div class="eudic-context-row-header">
-                            <label class="eudic-context-include">
-                                <input id="eudicContextPreviousInclude" type="checkbox" checked>
-                                <span>上一句</span>
-                            </label>
-                        </div>
-                        <textarea id="eudicContextPrevious" rows="2" aria-label="上一句字幕"></textarea>
-                    </div>
-                    <div class="eudic-context-row is-current">
-                        <div class="eudic-context-row-header">
-                            <span id="eudicContextCurrentLabel" class="eudic-context-current-label">当前句 · 需保留字幕原词</span>
-                            <span id="eudicContextWordStatus" class="eudic-context-word-status" data-state="success">原词已定位</span>
-                        </div>
-                        <textarea id="eudicContextCurrent" rows="2" aria-label="当前句字幕"></textarea>
-                        <div class="eudic-context-preview">
-                            <span class="eudic-context-preview-label">保存预览</span>
-                            <span id="eudicContextPreview" class="eudic-context-preview-text"></span>
-                        </div>
-                    </div>
-                    <div id="eudicContextNextRow" class="eudic-context-row">
-                        <div class="eudic-context-row-header">
-                            <label class="eudic-context-include">
-                                <input id="eudicContextNextInclude" type="checkbox" checked>
-                                <span>下一句</span>
-                            </label>
-                        </div>
-                        <textarea id="eudicContextNext" rows="2" aria-label="下一句字幕"></textarea>
-                    </div>
-                </div>
             </div>
             <footer class="eudic-context-footer">
                 <div id="eudicContextError" class="eudic-context-error" role="alert" hidden></div>
@@ -3292,6 +3381,7 @@
     <script src="js/word_video.js"></script>
     <script src="assets/vendor/dompurify/purify.min.js"></script>
     <script src="js/eudic_integration.js"></script>
+    <script src="js/eudic_frame.js"></script>
     <script src="js/coca_data.js"></script>
     <script src="js/coca_rank.js"></script>
     <script src="js/cache/sup_ocr_cache.js"></script>
@@ -4810,27 +4900,34 @@
                 var i = 0;
                 while (i < tempSubtitles.length) {
                     var sentence_div = document.createElement('div');
+                    var firstSourceIndex = i;
                     var sentence_text = tempSubtitles[i].text;
                     var sentence_start = tempSubtitles[i].start;
                     var sentence_end = tempSubtitles[i].end;
 
                     function appendWords() {
                         var words = tempSubtitles[i].words;
+                        if (!words.length || words.some(function (word) { return !word || typeof word.word !== 'string'; })) {
+                            sentence_div.append(document.createTextNode(tempSubtitles[i].text));
+                            return;
+                        }
                         words.forEach(function (word) {
                             var word_span = document.createElement('span');
                             word_span.innerText = word.word;
-                            word_span.style.cursor = 'pointer';
-                            word_span.onclick = function (event) {
-                                event.stopPropagation();
-                                video.currentTime = getShiftedSubtitleTime(word.start);
-                                if ($('#clickToPlay').prop('checked')) {
-                                    $('#video')[0].play();
-                                }
-                                $('#video')[0].focus();
-                            };
-                            word_span.setAttribute('data-start', accTime(word.start));
-                            word_span.setAttribute('data-end', accTime(word.end));
-                            word_span.className = 'subtitle-word'
+                            if (Number.isFinite(word.start) && Number.isFinite(word.end)) {
+                                word_span.style.cursor = 'pointer';
+                                word_span.onclick = function (event) {
+                                    event.stopPropagation();
+                                    video.currentTime = getShiftedSubtitleTime(word.start);
+                                    if ($('#clickToPlay').prop('checked')) {
+                                        $('#video')[0].play();
+                                    }
+                                    $('#video')[0].focus();
+                                };
+                                word_span.setAttribute('data-start', accTime(word.start));
+                                word_span.setAttribute('data-end', accTime(word.end));
+                                word_span.className = 'subtitle-word';
+                            }
                             sentence_div.appendChild(word_span);
                         });
                     }
@@ -4867,7 +4964,7 @@
                         sentence_div.append(span);
                         appendWords()
                     }
-                    subtitles.push({ start: sentence_start, end: sentence_end, text: sentence_text });
+                    subtitles.push({ start: sentence_start, end: sentence_end, text: sentence_text, firstSourceIndex: firstSourceIndex, lastSourceIndex: i });
                     sentence_div.className = 'subtitle';
                     sentence_div.setAttribute('data-index', subtitles.length - 1);
                     sentence_div.setAttribute('data-sentence-start', sentence_start);
@@ -4906,7 +5003,7 @@
                         var asr_data = JSON.parse(event.target.result).asr_info;
 
                         asr_data.forEach(function (sentence) {
-                            items.push({ start: accTime(sentence.start), end: accTime(sentence.end), text: sentence.text.trim(), words: sentence.words });
+                            items.push({ start: accTime(sentence.start), end: accTime(sentence.end), text: sentence.text.trim(), words: Array.isArray(sentence.words) ? sentence.words : [] });
                         });
 
                         loadSubtitlesFromJSONImpl();
@@ -5524,6 +5621,7 @@
                 var i = 0;
                 while (i < tempSubtitles.length) {
                     var text = tempSubtitles[i].text;
+                    var firstSourceIndex = i;
                     var start = tempSubtitles[i].start;
                     var end = tempSubtitles[i].end;
 
@@ -5551,7 +5649,7 @@
                         end = tempSubtitles[i].end;
                     }
                     // text += "。"
-                    subtitles.push({ start: start, end: end, text: text });
+                    subtitles.push({ start: start, end: end, text: text, firstSourceIndex: firstSourceIndex, lastSourceIndex: i });
                     $('#subtitles').append('<div class="subtitle" data-index="' + (subtitles.length - 1) + '">' + text + '</div>');
                     i++;
                 }
@@ -9682,6 +9780,7 @@
                 var subtitleSelectionPointerId = null;
                 var eudicSubmissionPending = false;
                 var eudicContextDraft = null;
+                var framePicker = window.SvpEudicFrame.createPicker(document.getElementById('eudicFrame'), submitEudicContextDraft);
 
                 // 上下文是否有用由用户在确认弹窗中决定；这里不根据长度、数字比例或 ASS 特征自动过滤。
                 // 原始三条字幕只作为可恢复的默认值，确认前不生成 note，也不发起欧路请求。
@@ -9692,16 +9791,10 @@
                     return String(value || '').replace(/\s+/g, ' ').trim();
                 }
 
-                function isEudicWordCharacter(character) {
-                    return Boolean(character) && /[A-Za-z'\-]/.test(character);
-                }
-
                 function findEudicWordOccurrences(sentence, selectedText) {
                     var source = String(sentence || '');
-                    var comparableSource = source.replace(/\u2019/g, "'").toLowerCase();
-                    var comparableWord = window.SvpEudic
-                        ? window.SvpEudic.normalizeWord(selectedText)
-                        : String(selectedText || '').replace(/\u2019/g, "'").trim().toLowerCase();
+                    var comparableSource = window.SvpEudicFrame.normalizeMatchText(source);
+                    var comparableWord = window.SvpEudicFrame.normalizeMatchText(window.SvpEudic.normalizeSelectedTerm(selectedText));
                     var occurrences = [];
                     if (!comparableWord) {
                         return occurrences;
@@ -9712,30 +9805,14 @@
                         if (index < 0) {
                             break;
                         }
-                        var before = index > 0 ? comparableSource.charAt(index - 1) : '';
                         var afterIndex = index + comparableWord.length;
-                        var after = afterIndex < comparableSource.length ? comparableSource.charAt(afterIndex) : '';
-                        if (!isEudicWordCharacter(before) && !isEudicWordCharacter(after)) {
-                            occurrences.push({ start: index, length: comparableWord.length });
+                        var expanded = window.SvpEudic.expandSelectionToWordBoundaries(source, index, afterIndex);
+                        if (expanded && window.SvpEudicFrame.normalizeMatchText(window.SvpEudic.normalizeSelectedTerm(expanded.text)) === comparableWord) {
+                            occurrences.push({ start: expanded.start, length: expanded.end - expanded.start });
                         }
-                        fromIndex = index + Math.max(1, comparableWord.length);
+                        fromIndex = index + 1;
                     }
                     return occurrences;
-                }
-
-                function findEudicTargetOrdinal(sentence, selectedText, approximateStart) {
-                    var occurrences = findEudicWordOccurrences(sentence, selectedText);
-                    if (!occurrences.length || !Number.isFinite(approximateStart)) {
-                        return 0;
-                    }
-                    var bestOrdinal = 0;
-                    for (var index = 1; index < occurrences.length; index += 1) {
-                        if (Math.abs(occurrences[index].start - approximateStart)
-                            < Math.abs(occurrences[bestOrdinal].start - approximateStart)) {
-                            bestOrdinal = index;
-                        }
-                    }
-                    return bestOrdinal;
                 }
 
                 function getEudicEditedWordMatch() {
@@ -9743,11 +9820,16 @@
                         return null;
                     }
                     var currentLine = normalizeEudicContextText(eudicContextCurrentInput.value);
+                    var mapped = window.SvpEudic.mapTextSelection(eudicContextDraft.defaults.currentLine,
+                        eudicContextDraft.surfaceStart,
+                        eudicContextDraft.surfaceStart + normalizeEudicContextText(eudicContextDraft.surfaceText).length,
+                        currentLine, true);
+                    if (!mapped) return null;
                     var occurrences = findEudicWordOccurrences(currentLine, eudicContextDraft.surfaceText);
-                    if (!occurrences.length) {
-                        return null;
-                    }
-                    var ordinal = Math.min(eudicContextDraft.targetOrdinal, occurrences.length - 1);
+                    var ordinal = occurrences.findIndex(function (occurrence) {
+                        return occurrence.start <= mapped.start && occurrence.start + occurrence.length >= mapped.end;
+                    });
+                    if (ordinal < 0) return null;
                     return {
                         currentLine: currentLine,
                         occurrence: occurrences[ordinal],
@@ -9784,7 +9866,7 @@
                 function renderEudicContextPreview(match) {
                     eudicContextPreview.textContent = '';
                     if (!match) {
-                        eudicContextPreview.textContent = '当前句中未找到字幕原词';
+                        eudicContextPreview.textContent = '无法确定原来选中的位置，请保留相邻文字或恢复默认';
                         return;
                     }
                     var start = match.occurrence.start;
@@ -9825,7 +9907,7 @@
                     eudicContextEntryHelp.setAttribute('data-state', entryValidation.valid ? 'valid' : 'error');
                     eudicContextEntryWordInput.setAttribute('aria-invalid', entryValidation.valid ? 'false' : 'true');
                     if (!match) {
-                        eudicContextWordStatus.textContent = '未找到字幕原词';
+                        eudicContextWordStatus.textContent = '无法定位原词';
                         eudicContextWordStatus.setAttribute('data-state', 'error');
                     } else if (match.count > 1) {
                         eudicContextWordStatus.textContent = '已定位第 ' + (match.ordinal + 1) + ' 处';
@@ -9864,6 +9946,7 @@
 
                 function setEudicContextSubmitting(submitting) {
                     eudicSubmissionPending = submitting;
+                    framePicker.setBusy(submitting);
                     eudicContextCloseButton.disabled = submitting;
                     eudicContextResetButton.disabled = submitting;
                     eudicContextEntryWordInput.disabled = submitting;
@@ -9877,18 +9960,44 @@
                     updateEudicContextValidation();
                 }
 
+                function getEudicCueData(cue) {
+                    var parts = Number.isInteger(cue.firstSourceIndex)
+                        ? tempSubtitles.slice(cue.firstSourceIndex, cue.lastSourceIndex + 1) : [cue];
+                    // SRT/ASS rows render markup. Use the same visible text for range offsets,
+                    // the note and the original cue boundary, including tags and HTML entities.
+                    if (Number.isInteger(cue.firstSourceIndex)) {
+                        parts = parts.map(function (part) {
+                            if (part.words || !/[<&]/.test(part.text)) return part;
+                            var template = document.createElement('template');
+                            template.innerHTML = part.text;
+                            template.content.querySelectorAll('br').forEach(function (br) { br.replaceWith(document.createTextNode('\n')); });
+                            return Object.assign({}, part, { text: template.content.textContent });
+                        });
+                    }
+                    return { parts: parts, text: parts.map(function (part) { return part.text; }).join('，') };
+                }
+
                 function openEudicContextDialog(info) {
-                    var currentLine = normalizeEudicContextText(subtitles[info.startIdx].text);
+                    var source = videoElement.getAttribute('src') ? videoElement.src : '';
+                    var text = info.cueData.text;
+                    var leadingSpaces = text.length - text.trimStart().length;
+                    var start = leadingSpaces + info.surfaceStart;
+                    var frameTarget = window.SvpEudicFrame.locateFrame(info.cueData.parts, start, start + info.surfaceText.length,
+                        subtitleSyncOffset, videoElement.duration);
+                    framePicker.open(source, frameTarget);
+                    var currentLine = normalizeEudicContextText(text);
+                    var normalizedStart = text.trimStart().slice(0, info.surfaceStart).replace(/\s+/g, ' ').length;
                     var previousLine = info.startIdx > 0
-                        ? normalizeEudicContextText(subtitles[info.startIdx - 1].text)
+                        ? normalizeEudicContextText(getEudicCueData(subtitles[info.startIdx - 1]).text)
                         : '';
                     var nextLine = info.startIdx + 1 < subtitles.length
-                        ? normalizeEudicContextText(subtitles[info.startIdx + 1].text)
+                        ? normalizeEudicContextText(getEudicCueData(subtitles[info.startIdx + 1]).text)
                         : '';
                     eudicContextDraft = {
+                        publishAttempt: {},
                         surfaceText: info.surfaceText,
                         videoName: getVideoDisplayName(),
-                        targetOrdinal: findEudicTargetOrdinal(currentLine, info.surfaceText, info.surfaceStart),
+                        surfaceStart: normalizedStart,
                         defaults: {
                             entryWord: info.text,
                             previousLine: previousLine,
@@ -9915,6 +10024,7 @@
                         return;
                     }
                     eudicContextOverlay.hidden = true;
+                    framePicker.close();
                     eudicContextDraft = null;
                     setEudicContextError('');
                     setFocusRegressionBlocker(FOCUS_BLOCKER_EUDIC_CONTEXT, false);
@@ -9933,7 +10043,7 @@
                     }
                     var match = validation.match;
                     if (!match) {
-                        setEudicContextError('当前句需要保留字幕原词「' + eudicContextDraft.surfaceText + '」');
+                        setEudicContextError('请保留原来选中的「' + eudicContextDraft.surfaceText + '」及相邻文字，或恢复默认');
                         eudicContextCurrentInput.focus();
                         return;
                     }
@@ -9947,7 +10057,7 @@
                             nextLine: eudicContextNextInput.value,
                             includePrevious: !eudicContextPreviousRow.hidden && eudicContextPreviousInclude.checked,
                             includeNext: !eudicContextNextRow.hidden && eudicContextNextInclude.checked,
-                            selectedText: eudicContextDraft.surfaceText,
+                            selectedText: match.currentLine.slice(match.occurrence.start, match.occurrence.start + match.occurrence.length),
                             selectionStart: match.occurrence.start
                         });
                     } catch (error) {
@@ -9960,20 +10070,23 @@
                     var shouldClose = false;
                     setEudicContextSubmitting(true);
                     try {
+                        var includeImage = framePicker.includesImage();
                         var result = await window.SvpEudic.submitWord({
                             authorization: eudicAuthorization,
                             word: entryWord,
-                            note: note
+                            note: note,
+                            getImage: includeImage ? framePicker.imageForSubmit : null,
+                            attemptState: eudicContextDraft.publishAttempt
                         });
                         shouldClose = true;
                         if (result.status === 'duplicate') {
                             showFloatingToast('欧路中已存在「' + result.word + '」，本次未添加', 'info', 2800);
                         } else {
-                            showFloatingToast('已将「' + result.word + '」和字幕语境添加到欧路', 'success', 2600);
+                            showFloatingToast('已将「' + result.word + '」和' + (includeImage ? '图文语境' : '字幕语境') + '加入欧路，等待同步到滴答', 'success', 3200);
                         }
                     } catch (error) {
                         if (error && error.noteSaved) {
-                            setEudicContextError('笔记已保存，但生词添加失败；可以保留当前内容后重试。');
+                            setEudicContextError('笔记已保存，生词收录状态尚未确认。请保留当前内容重试。');
                         } else {
                             setEudicContextError(
                                 error && error.message ? error.message : '添加欧路生词失败'
@@ -10487,18 +10600,49 @@
                         showFloatingToast('请选择同一条字幕中的英文单词或词组', 'warning', 2800);
                         return;
                     }
-                    var selectedTerm = window.SvpEudic.normalizeSelectedTerm(info.text);
-                    if (!window.SvpEudic.isSupportedWord(selectedTerm)) {
-                        showFloatingToast('请选择英文单词或词组；支持空格、撇号和连字符', 'warning', 3200);
-                        return;
+                    // Match the actual rendered range to the original cue. ASR spans may
+                    // split a contraction or omit spaces, so they are not word boundaries.
+                    var cue = subtitles[info.startIdx];
+                    var cueData = getEudicCueData(cue);
+                    var sentence = cueData.text.trim();
+                    var rawSelectedTerm = window.SvpEudic.normalizeSelectedTerm(info.text);
+                    var row = findSubtitleElement(info.range.startContainer);
+                    var rendered = row.cloneNode(true);
+                    rendered.querySelectorAll('.transparent-sentence').forEach(function (node) { node.remove(); });
+                    var prefix = info.range.cloneRange();
+                    function mapRenderedRange(range) {
+                        prefix.selectNodeContents(row);
+                        prefix.setEnd(range.startContainer, range.startOffset);
+                        var start = prefix.toString().length;
+                        prefix.setEnd(range.endContainer, range.endOffset);
+                        return window.SvpEudic.mapTextSelection(rendered.textContent, start, prefix.toString().length, sentence);
                     }
-                    var surfaceSelection = window.SvpEudic.expandSelectionToWordBoundaries(
-                        info.sentence,
-                        info.selectionStart,
-                        info.selectionEnd
-                    );
+                    var mapped = mapRenderedRange(info.range);
+                    // Partial drags still refer to the complete word in the selected
+                    // text node. Use that same DOM range if single letters are ambiguous.
+                    if (!mapped && info.range.startContainer.nodeType === Node.TEXT_NODE && info.range.endContainer.nodeType === Node.TEXT_NODE) {
+                        var head = window.SvpEudic.expandSelectionToWordBoundaries(info.range.startContainer.textContent,
+                            info.range.startOffset, info.range.startContainer === info.range.endContainer ? info.range.endOffset : info.range.startContainer.textContent.length);
+                        var tail = window.SvpEudic.expandSelectionToWordBoundaries(info.range.endContainer.textContent,
+                            info.range.startContainer === info.range.endContainer ? info.range.startOffset : 0, info.range.endOffset);
+                        if (head && tail) {
+                            var fullRange = info.range.cloneRange();
+                            fullRange.setStart(info.range.startContainer, head.start);
+                            fullRange.setEnd(info.range.endContainer, tail.end);
+                            mapped = mapRenderedRange(fullRange);
+                        }
+                    }
+                    var surfaceSelection = mapped && window.SvpEudic.expandSelectionToWordBoundaries(sentence, mapped.start, mapped.end);
                     if (!surfaceSelection) {
                         showFloatingToast('无法在当前字幕中定位所选英文词形', 'warning', 2800);
+                        return;
+                    }
+                    // Preserve source spacing for aligned words. Unaligned ASR entries
+                    // keep the actual selection text; their highlight uses the mapped range.
+                    var alignedWords = cueData.parts.every(function (part) { return !part.words || window.SvpEudicFrame.alignWords(part); });
+                    var selectedTerm = alignedWords ? window.SvpEudic.normalizeSelectedTerm(sentence.slice(mapped.start, mapped.end).replace(/‘/g, "'")) : rawSelectedTerm;
+                    if (!window.SvpEudic.isSupportedWord(rawSelectedTerm) || !window.SvpEudic.isSupportedWord(selectedTerm)) {
+                        showFloatingToast('请选择英文单词或词组；支持空格、撇号和连字符', 'warning', 3200);
                         return;
                     }
                     if (!eudicAuthorization) {
@@ -10512,6 +10656,7 @@
                     hideSelectionBubble();
                     window.getSelection().removeAllRanges();
                     openEudicContextDialog(Object.assign({}, info, {
+                        cueData: cueData,
                         text: selectedTerm,
                         surfaceText: surfaceSelection.text,
                         surfaceStart: surfaceSelection.start
