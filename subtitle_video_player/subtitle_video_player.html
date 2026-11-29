@@ -2644,10 +2644,29 @@
         }
         .eudic-frame [hidden], .eudic-frame[hidden] { display: none; }
         .eudic-frame label, .eudic-frame button { cursor: pointer; }
-        .eudic-frame-toolbar { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; }
-        .eudic-frame img { display: block; max-width: 100%; max-height: min(180px, 22vh); margin: 6px auto; }
+        .eudic-frame-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+        .eudic-frame-image-tools, .eudic-frame-caption-tools { display: inline-flex; align-items: center; white-space: nowrap; }
+        .eudic-frame-image-tools { gap: 8px; }
+        .eudic-frame-caption-tools { gap: 14px; }
+        .eudic-frame-toolbar label { position: relative; min-height: 32px; }
+        .eudic-frame-toolbar label input { position: relative; z-index: 1; }
+        .eudic-frame-caption-label { font-weight: 400; }
+        .eudic-frame-caption-label[aria-disabled="true"] { opacity: 0.5; }
+        .eudic-frame-toolbar .eudic-context-reset { position: relative; height: 32px; padding: 0 8px; }
+        .eudic-frame-help { position: relative; display: inline-grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 1px solid #788193; border-radius: 50%; background: transparent; color: #788193; font: 12px/1 Arial, sans-serif; }
+        .eudic-frame-help:hover { color: #3b6eb6; border-color: #3b6eb6; }
+        .eudic-frame-tooltip { position: fixed; z-index: 1301; box-sizing: border-box; max-width: min(280px, calc(100vw - 24px)); padding: 8px 10px; border: 1px solid #d5dae4; border-radius: 7px; background: #ffffff; color: #526079; box-shadow: 0 4px 16px rgba(18, 27, 45, 0.16); font-size: 12px; line-height: 1.5; pointer-events: none; }
+        .eudic-frame .eudic-frame-preview { display: block; max-width: 100%; margin: 6px auto; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
+        .eudic-frame img { display: block; max-width: 100%; max-height: min(180px, 20vh); margin: 0 auto; }
         .eudic-frame output { color: #788193; font-size: 12px; font-variant-numeric: tabular-nums; }
         .eudic-frame input[type=range]:not([hidden]) { display: block; width: 100%; margin: 8px 0; }
+        .eudic-frame-zoom { position: fixed; inset: 0; z-index: 1300; display: flex; align-items: center; justify-content: center; box-sizing: border-box; padding: 52px 18px; background: rgba(12, 16, 24, 0.88); }
+        .eudic-frame-zoom img { max-width: 100%; max-height: calc(100vh - 104px); object-fit: contain; }
+        .eudic-frame-zoom button { position: absolute; top: 10px; right: 18px; width: 40px; height: 40px; border: 1px solid #9da7b7; border-radius: 8px; background: #202734; color: #ffffff; font: 26px/1 Arial, sans-serif; cursor: pointer; }
+        @media (pointer: coarse) {
+            .eudic-frame-toolbar label::after, .eudic-frame-toolbar .eudic-context-reset::after { position: absolute; inset: -6px 0; content: ''; }
+            .eudic-frame-help::after { position: absolute; inset: -13px; content: ''; }
+        }
         .eudic-context-error {
             margin-bottom: 8px;
             color: #bd3d42;
@@ -3182,12 +3201,19 @@
                         </div>
                         <fieldset id="eudicFrame" class="eudic-frame" hidden aria-label="生词画面">
                             <div class="eudic-frame-toolbar">
-                                <label class="eudic-context-include"><input type="checkbox" data-frame="include"> 附上画面</label>
-                                <output aria-label="预览时间"></output>
-                                <button type="button" class="eudic-context-reset" data-frame="change" aria-expanded="false">换一帧</button>
+                                <div class="eudic-frame-image-tools">
+                                    <label class="eudic-context-include"><input type="checkbox" data-frame="include"> 附上画面</label>
+                                    <output aria-label="预览时间"></output>
+                                    <button type="button" class="eudic-context-reset" data-frame="change" aria-expanded="false">换一帧</button>
+                                </div>
+                                <div class="eudic-frame-caption-tools">
+                                    <label class="eudic-context-include eudic-frame-caption-label"><input type="checkbox" data-frame="caption" aria-describedby="eudicFrameCaptionHelp"> 添加当前句字幕</label>
+                                    <button type="button" class="eudic-frame-help" data-frame="caption-help" aria-label="字幕说明" aria-describedby="eudicFrameCaptionHelp" aria-expanded="false">?</button>
+                                </div>
                             </div>
+                            <span id="eudicFrameCaptionHelp" class="eudic-frame-tooltip" role="tooltip" hidden>将编辑后的当前句放在画面下方，随图片保存。</span>
                             <input type="range" step="any" aria-label="在原字幕时间内选择画面" hidden>
-                            <img alt="将随生词保存的视频画面" hidden>
+                            <button type="button" class="eudic-frame-preview" data-frame="zoom" aria-label="放大查看将保存的图片" hidden><img alt="将随生词保存的视频画面" hidden></button>
                             <span role="status" aria-live="polite"></span>
                             <button type="button" data-frame="retry" hidden>重试截图</button>
                             <button type="button" data-frame="text" hidden>仅添加文字</button>
@@ -9929,6 +9955,7 @@
                     var match = getEudicEditedWordMatch();
                     var entryValidation = getEudicEntryWordValidation();
                     renderEudicContextPreview(match);
+                    framePicker.setCaptionText(normalizeEudicContextText(eudicContextCurrentInput.value));
                     eudicContextEntryHelp.textContent = entryValidation.valid
                         ? '可修改为原形，例如 tried → try'
                         : entryValidation.message;

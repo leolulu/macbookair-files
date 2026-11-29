@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { locateFrame } = require('../js/eudic_frame.js');
+const { locateFrame, layoutCaption } = require('../js/eudic_frame.js');
 
 const parts = [
     { text: 'Move', start: 1, end: 2 },
@@ -116,4 +116,46 @@ test('a phrase falls back for reversed word ends but keeps normally overlapping 
     cue.words[0].end = 3;
     cue.words[1].end = 4;
     assert.equal(locateFrame([cue], 0, 7, 0, 20).time, 2.5);
+});
+
+function measureCaption(text, font) {
+    return Array.from(text).length * Number(font.split(' ')[1].replace('px', '')) * 0.55;
+}
+
+test('caption wrapping keeps complete English words and all normalized text', () => {
+    const text = 'We need to keep moving, even when the road ahead is uncertain.';
+    const layout = layoutCaption(text, 800, measureCaption);
+    assert.ok(layout.lines.length > 1);
+    assert.equal(layout.lines.join(' '), text);
+    assert.ok(layout.lines.every(line => measureCaption(line, layout.font) <= 736));
+    assert.ok(layout.height > layout.fontSize * layout.lines.length);
+    assert.equal(layoutCaption('  Go\n again.  ', 800, measureCaption).lines.join(' '), 'Go again.');
+});
+
+test('caption wrapping supports Chinese, mixed text and words wider than the picture', () => {
+    for (const text of ['慢慢来，留意身边的细节。Every small step counts.',
+        'ThisIsAnExceptionallyLongWordWithoutSpacesThatStillNeedsToWrapCorrectly.']) {
+        const layout = layoutCaption(text, 300, measureCaption);
+        assert.equal(layout.lines.join('').replace(/\s/g, ''), text.replace(/\s/g, ''));
+        assert.ok(layout.lines.every(line => measureCaption(line, layout.font) <= 276));
+    }
+    assert.equal(layoutCaption(' \n ', 800, measureCaption).height, 0);
+});
+
+test('caption fallback preserves combining marks and joined emoji without Intl.Segmenter', () => {
+    const fs = require('node:fs');
+    const vm = require('node:vm');
+    const sandbox = { module: { exports: {} }, Intl: {} };
+    vm.runInNewContext(fs.readFileSync(require.resolve('../js/eudic_frame.js'), 'utf8'), sandbox);
+    const text = 'Cafe\u0301 👨‍👩‍👧‍👦 keep going 慢慢来';
+    const layout = sandbox.module.exports.layoutCaption(text, 160, measureCaption);
+    assert.equal(layout.lines.join('').replace(/\s/g, ''), text.replace(/\s/g, ''));
+    assert.ok(layout.lines.every(line => !/^[\p{M}\u200d]|\u200d$/u.test(line)));
+    assert.ok(layout.lines.some(line => line.includes('👨‍👩‍👧‍👦')));
+});
+
+test('oversized caption input is rejected before measuring or allocating an image', () => {
+    assert.throws(() => layoutCaption('word '.repeat(5000), 1600, () => {
+        assert.fail('oversized input should not be measured');
+    }), /当前句过长/);
 });

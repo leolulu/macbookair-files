@@ -6,6 +6,9 @@
     'use strict';
 
     var WORD_TEXT = /[\p{Script=Latin}\p{M}\p{N}]/u;
+    var MAX_FRAME_SIZE = 1600;
+    var CAPTION_ERROR = '当前句过长，无法清晰显示，请精简当前句或取消添加字幕';
+    var captionSegmenters = {};
 
     function normalizeMatchText(text) {
         // Keep source character positions unchanged when matching words.
@@ -74,6 +77,85 @@
         return null;
     }
 
+    function captionSegments(text, type) {
+        if (captionSegmenters[type] === undefined) {
+            captionSegmenters[type] = null;
+            if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+                captionSegmenters[type] = new Intl.Segmenter(undefined, { granularity: type });
+            }
+        }
+        if (captionSegmenters[type]) {
+            return Array.from(captionSegmenters[type].segment(text), function (item) { return item.segment; });
+        }
+        if (type === 'word') return text.match(/[\p{L}\p{M}\p{N}'’\-]+|\s+|[^\s]/gu) || [];
+        var parts = [];
+        for (var character of text) {
+            var last = parts.length - 1;
+            if (last >= 0 && (/[\p{M}\p{Emoji_Modifier}\u200d\ufe0e\ufe0f]/u.test(character)
+                || parts[last].endsWith('\u200d'))) parts[last] += character;
+            else parts.push(character);
+        }
+        return parts;
+    }
+
+    function layoutCaption(text, width, measureText) {
+        text = String(text || '').replace(/\s+/g, ' ').trim();
+        if (text.length > 20000) throw new Error(CAPTION_ERROR);
+        var size = Math.max(12, Math.round(width * 0.04));
+        var font = '500 ' + size + 'px Arial, "PingFang SC", "Microsoft YaHei", sans-serif';
+        var paddingX = Math.round(width * 0.04);
+        var paddingY = Math.round(size * 0.55);
+        var lineHeight = Math.round(size * 1.35);
+        var available = width - paddingX * 2;
+        var tokens = [];
+        captionSegments(text, 'word').forEach(function (token) {
+            if (tokens.length && /^[.,!?;:，。！？；：、）】》〉」』”’]+$/.test(token)) tokens[tokens.length - 1] += token;
+            else tokens.push(token);
+        });
+        var lines = [], line = '';
+        tokens.forEach(function (token) {
+            var candidate = line ? line + token : token.trimStart();
+            if (measureText(candidate, font) <= available) { line = candidate; return; }
+            if (line.trim()) { lines.push(line.trimEnd()); line = ''; }
+            token = token.trimStart();
+            if (measureText(token, font) <= available) { line = token; return; }
+            captionSegments(token, 'grapheme').forEach(function (character) {
+                if (measureText(character, font) > available) throw new Error(CAPTION_ERROR);
+                if (line && measureText(line + character, font) > available) { lines.push(line); line = ''; }
+                line += character;
+            });
+        });
+        if (line.trim()) lines.push(line.trimEnd());
+        return { lines: lines, font: font, fontSize: size, lineHeight: lineHeight, paddingY: paddingY,
+            height: lines.length ? lines.length * lineHeight + paddingY * 2 : 0 };
+    }
+
+    function composeCaption(frame, text) {
+        var canvas = document.createElement('canvas');
+        var context = canvas.getContext('2d');
+        var layout = layoutCaption(text, frame.width, function (line, font) {
+            context.font = font;
+            return context.measureText(line).width;
+        });
+        if (!layout.height) return frame;
+        var scale = Math.min(1, MAX_FRAME_SIZE / Math.max(frame.width, frame.height + layout.height));
+        if (layout.fontSize * scale < Math.min(20, layout.fontSize)) throw new Error(CAPTION_ERROR);
+        canvas.width = Math.max(1, Math.round(frame.width * scale));
+        canvas.height = Math.max(1, Math.round((frame.height + layout.height) * scale));
+        context.scale(scale, scale);
+        context.drawImage(frame, 0, 0);
+        context.fillStyle = '#17191d';
+        context.fillRect(0, frame.height, frame.width, layout.height);
+        context.font = layout.font;
+        context.fillStyle = '#ffffff';
+        context.textAlign = 'center';
+        context.textBaseline = 'middle';
+        layout.lines.forEach(function (line, index) {
+            context.fillText(line, frame.width / 2, frame.height + layout.paddingY + layout.lineHeight * (index + 0.5));
+        });
+        return canvas;
+    }
+
     function waitForVideo(video, events, ready, signal) {
         return new Promise(function (resolve, reject) {
             function finish(error) {
@@ -99,20 +181,20 @@
 
     async function capture(video, time, signal) {
         await waitForVideo(video, ['loadedmetadata'], function () { return video.readyState >= 1; }, signal);
+        if (signal.aborted) throw new DOMException('取帧已取消', 'AbortError');
         if (!Number.isFinite(time) || time < 0 || time >= video.duration) throw new Error('该字幕时间超出视频范围');
         video.currentTime = time;
         await waitForVideo(video, ['seeked', 'loadeddata', 'canplay'], function () {
             return !video.seeking && video.readyState >= 2 && Math.abs(video.currentTime - time) < 0.1;
         }, signal);
+        if (signal.aborted) throw new DOMException('取帧已取消', 'AbortError');
         var canvas = document.createElement('canvas');
-        var scale = Math.min(1, 1600 / Math.max(video.videoWidth, video.videoHeight));
+        var scale = Math.min(1, MAX_FRAME_SIZE / Math.max(video.videoWidth, video.videoHeight));
         if (!video.videoWidth || !video.videoHeight) throw new Error('视频还没有可用画面');
         canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
         canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
         canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
-        var image = await new Promise(function (resolve) { canvas.toBlob(resolve, 'image/jpeg', 0.87); });
-        if (!image || !image.size) throw new Error('浏览器未能导出截图');
-        return image;
+        return canvas;
     }
 
     function createPicker(box, submitText) {
@@ -124,19 +206,160 @@
         var retry = box.querySelector('[data-frame="retry"]');
         var textOnly = box.querySelector('[data-frame="text"]');
         var message = box.querySelector('[role=status]');
-        var source = '', target = null, video = null, controller = null, pending = null, url = '';
+        var caption = box.querySelector('[data-frame="caption"]');
+        var captionLabel = caption.closest('label');
+        var help = box.querySelector('[data-frame="caption-help"]');
+        var tooltip = box.querySelector('[role=tooltip]');
+        var zoomButton = box.querySelector('[data-frame="zoom"]');
+        var source = '', target = null, video = null, controller = null, framePending = null, url = '';
+        var frame = null, frameTime = 0, captionText = '', revision = 0, renderedRevision = -1;
+        var blob = null, rendering = null, renderTimer = null, lastError = '', zoom = null, helpPinned = false;
+
+        function hideHelp() {
+            if (tooltip.hidden) return;
+            tooltip.hidden = true;
+            helpPinned = false;
+            help.setAttribute('aria-expanded', 'false');
+        }
+        function showHelp() {
+            tooltip.hidden = false;
+            tooltip.style.left = '0px';
+            tooltip.style.top = '0px';
+            var rect = help.getBoundingClientRect();
+            var bounds = tooltip.getBoundingClientRect();
+            tooltip.style.left = Math.max(12, Math.min(window.innerWidth - bounds.width - 12,
+                rect.right - bounds.width)) + 'px';
+            tooltip.style.top = (rect.top >= bounds.height + 20 ? rect.top - bounds.height - 8 : rect.bottom + 8) + 'px';
+            help.setAttribute('aria-expanded', 'true');
+        }
+        help.addEventListener('mouseenter', showHelp);
+        help.addEventListener('mouseleave', function () { if (!helpPinned && document.activeElement !== help) hideHelp(); });
+        help.addEventListener('focus', showHelp);
+        help.addEventListener('blur', hideHelp);
+        help.addEventListener('click', function () {
+            if (helpPinned) hideHelp();
+            else { helpPinned = true; showHelp(); }
+        });
+        help.addEventListener('keydown', function (event) {
+            if (event.key === 'Escape' && !tooltip.hidden && !event.isComposing) {
+                event.preventDefault(); event.stopPropagation(); hideHelp();
+            }
+        });
+        document.addEventListener('pointerdown', function (event) { if (!help.contains(event.target)) hideHelp(); }, true);
+        function repositionHelp() {
+            if (!tooltip.hidden) {
+                if (helpPinned || document.activeElement === help) showHelp();
+                else hideHelp();
+            }
+        }
+        document.addEventListener('scroll', repositionHelp, true);
+        window.addEventListener('resize', repositionHelp);
+
+        function closeZoom(restoreFocus) {
+            if (!zoom) return;
+            zoom.remove();
+            zoom = null;
+            if (restoreFocus && !box.hidden) zoomButton.focus({ preventScroll: true });
+        }
+        zoomButton.addEventListener('click', async function () {
+            try {
+                if (!await imageForSubmit() || !url || zoom) return;
+                hideHelp();
+                zoom = document.createElement('div');
+                zoom.className = 'eudic-frame-zoom';
+                zoom.setAttribute('role', 'dialog');
+                zoom.setAttribute('aria-modal', 'true');
+                zoom.setAttribute('aria-label', '将保存的图片');
+                var closeButton = document.createElement('button');
+                closeButton.type = 'button';
+                closeButton.textContent = '×';
+                closeButton.setAttribute('aria-label', '关闭图片预览');
+                var image = document.createElement('img');
+                image.alt = '将随生词保存的完整图片';
+                image.src = url;
+                zoom.append(closeButton, image);
+                closeButton.addEventListener('click', function () { closeZoom(true); });
+                zoom.addEventListener('click', function (event) { if (event.target === zoom) closeZoom(true); });
+                zoom.addEventListener('keydown', function (event) {
+                    if (event.key === 'Escape' && !event.isComposing && !document.fullscreenElement) {
+                        event.preventDefault(); event.stopPropagation(); closeZoom(true);
+                    } else if (event.key === 'Tab') { event.preventDefault(); closeButton.focus(); }
+                });
+                document.body.appendChild(zoom);
+                closeButton.focus({ preventScroll: true });
+            } catch (error) { message.textContent = error.message; }
+        });
 
         function clearImage() {
             preview.hidden = true;
+            zoomButton.hidden = true;
             preview.removeAttribute('src');
             if (url) URL.revokeObjectURL(url);
             url = '';
             clock.textContent = '';
         }
+        function invalidate() {
+            revision += 1;
+            renderedRevision = -1;
+            blob = null;
+            lastError = '';
+            clearTimeout(renderTimer);
+            renderTimer = null;
+            closeZoom(false);
+        }
+        function showError(error) {
+            clearImage();
+            lastError = error.name === 'SecurityError' ? '视频来源未允许读取画面' : error.message;
+            message.textContent = lastError;
+            retry.hidden = !target;
+            textOnly.hidden = false;
+        }
+        function renderImage() {
+            if (rendering) return rendering;
+            rendering = (async function () {
+                // Coalesce edits while an uncancellable JPEG encode is in flight.
+                while (source && include.checked && frame && !renderTimer && renderedRevision !== revision) {
+                    var currentRevision = revision, currentFrame = frame;
+                    var canvas;
+                    try {
+                        canvas = caption.checked ? composeCaption(currentFrame, captionText) : currentFrame;
+                        var nextBlob = await new Promise(function (resolve) { canvas.toBlob(resolve, 'image/jpeg', 0.87); });
+                        if (currentRevision !== revision || frame !== currentFrame || !include.checked || !source) continue;
+                        if (!nextBlob || !nextBlob.size || nextBlob.type !== 'image/jpeg') throw new Error('浏览器未能导出 JPEG 截图');
+                        clearImage();
+                        blob = nextBlob;
+                        renderedRevision = currentRevision;
+                        url = URL.createObjectURL(blob);
+                        preview.src = url;
+                        preview.hidden = false;
+                        zoomButton.hidden = false;
+                        var ms = Math.round(frameTime * 1000);
+                        clock.textContent = Math.floor(ms / 60000) + ':' + String(Math.floor(ms / 1000) % 60).padStart(2, '0')
+                            + '.' + String(ms % 1000).padStart(3, '0');
+                        retry.hidden = true;
+                        textOnly.hidden = true;
+                        message.textContent = '';
+                    } catch (error) {
+                        if (currentRevision !== revision || frame !== currentFrame || !include.checked || !source) continue;
+                        renderedRevision = currentRevision;
+                        showError(error);
+                    } finally {
+                        if (canvas && canvas !== currentFrame) { canvas.width = 0; canvas.height = 0; }
+                    }
+                }
+            })().finally(function () { rendering = null; });
+            return rendering;
+        }
+        function scheduleRender(delay) {
+            if (!source || !include.checked || !frame || framePending) return;
+            message.textContent = '正在更新画面…';
+            if (delay) renderTimer = setTimeout(function () { renderTimer = null; renderImage(); }, delay);
+            else renderImage();
+        }
         function stopReader() {
             if (controller) controller.abort();
             controller = null;
-            pending = null;
+            framePending = null;
             if (video) {
                 video.removeAttribute('src');
                 video.load();
@@ -144,20 +367,29 @@
             }
         }
         function close() {
+            invalidate();
+            hideHelp();
             stopReader();
             clearImage();
+            frame = null;
+            captionText = '';
             source = '';
             target = null;
             box.hidden = true;
         }
         function refresh() {
             if (controller) controller.abort();
-            clearImage();
+            framePending = null;
+            invalidate();
+            hideHelp();
             retry.hidden = true;
             textOnly.hidden = true;
             change.hidden = !include.checked || !target;
+            caption.disabled = !include.checked;
+            captionLabel.setAttribute('aria-disabled', String(!include.checked));
             if (!include.checked) {
                 stopReader();
+                clearImage();
                 slider.hidden = true;
                 message.textContent = '';
                 return;
@@ -165,8 +397,11 @@
             var request = new AbortController();
             controller = request;
             var time = Number(slider.value);
+            if (frame && frameTime === time) { scheduleRender(0); return; }
+            frame = null;
+            clearImage();
             message.textContent = '正在截取画面…';
-            pending = (async function () {
+            framePending = (async function () {
                 try {
                     if (!target) throw new Error('无法确定所选字幕在视频中的时间');
                     if (!video || video.error) {
@@ -178,24 +413,17 @@
                         video.crossOrigin = 'anonymous';
                         video.src = source;
                     }
-                    var blob = await capture(video, time, request.signal);
+                    var nextFrame = await capture(video, time, request.signal);
                     if (request.signal.aborted) return null;
-                    url = URL.createObjectURL(blob);
-                    preview.src = url;
-                    preview.hidden = false;
-                    var ms = Math.round(time * 1000);
-                    clock.textContent = Math.floor(ms / 60000) + ':' + String(Math.floor(ms / 1000) % 60).padStart(2, '0')
-                        + '.' + String(ms % 1000).padStart(3, '0');
-                    message.textContent = '';
-                    return blob;
+                    frame = nextFrame;
+                    frameTime = time;
                 } catch (error) {
                     if (request.signal.aborted) return null;
-                    message.textContent = error.name === 'SecurityError' ? '视频来源未允许读取画面' : error.message;
-                    retry.hidden = !target;
-                    textOnly.hidden = false;
-                    return null;
+                    showError(error);
                 }
-            })();
+            })().then(function () {
+                if (controller === request) { framePending = null; scheduleRender(0); }
+            });
         }
         function open(src, range) {
             close();
@@ -204,6 +432,7 @@
             if (!source) return;
             box.hidden = false;
             include.checked = true;
+            caption.checked = false;
             slider.hidden = true;
             change.setAttribute('aria-expanded', 'false');
             if (target) {
@@ -224,24 +453,40 @@
             if (!slider.hidden) slider.focus();
         });
         slider.addEventListener('change', refresh);
+        caption.addEventListener('change', function () { invalidate(); scheduleRender(0); });
         retry.addEventListener('click', refresh);
         textOnly.addEventListener('click', function () {
             include.checked = false;
             refresh();
             submitText();
         });
+        async function imageForSubmit() {
+            while (source && include.checked) {
+                if (framePending) { await framePending; continue; }
+                if (!frame) throw new Error(lastError || '截图尚未就绪，请重试截图或选择仅添加文字');
+                clearTimeout(renderTimer);
+                renderTimer = null;
+                await renderImage();
+                if (framePending || renderedRevision !== revision) continue;
+                if (!blob) throw new Error(lastError || '截图尚未就绪，请重试截图或选择仅添加文字');
+                return blob;
+            }
+            return null;
+        }
         return {
             open: open, close: close,
             includesImage: function () { return Boolean(source && include.checked); },
-            setBusy: function (busy) { box.disabled = busy; },
-            imageForSubmit: async function () {
-                if (!source || !include.checked) return null;
-                var blob = await pending;
-                if (!blob) throw new Error('截图尚未就绪，请重试截图或选择仅添加文字');
-                return blob;
-            }
+            setBusy: function (busy) { box.disabled = busy; if (busy) hideHelp(); },
+            setCaptionText: function (text) {
+                var normalized = String(text || '').replace(/\s+/g, ' ').trim();
+                if (normalized === captionText) return;
+                captionText = normalized;
+                if (caption.checked) { invalidate(); scheduleRender(180); }
+            },
+            imageForSubmit: imageForSubmit
         };
     }
 
-    return { normalizeMatchText: normalizeMatchText, alignWords: alignWords, locateFrame: locateFrame, createPicker: createPicker };
+    return { normalizeMatchText: normalizeMatchText, alignWords: alignWords, locateFrame: locateFrame,
+        layoutCaption: layoutCaption, composeCaption: composeCaption, createPicker: createPicker };
 });
