@@ -274,15 +274,24 @@ async function assertColor(page, expectedChannel) {
 
 async function checkCaption(page, file, remote) {
     await page.evaluate(() => {
-        const state = window.captionTest = { captures: 0, encodes: [], held: [], holdNext: false, text: new WeakMap() };
+        document.getElementById('toastContainer').replaceChildren();
+        const state = window.captionTest = { captures: 0, encodes: [], held: [], holdNext: false,
+            decoded: [], holdDecodeNext: false, text: new WeakMap() };
         state.book = { ...testBook, requests: testBook.requests.slice() };
         const proto = CanvasRenderingContext2D.prototype;
         state.drawImage = proto.drawImage;
         state.fillText = proto.fillText;
         state.toBlob = HTMLCanvasElement.prototype.toBlob;
+        state.decode = HTMLImageElement.prototype.decode;
         state.fetch = window.fetch;
         proto.drawImage = function (source, ...args) {
-            if (source instanceof HTMLVideoElement) state.captures++;
+            if (source instanceof HTMLVideoElement) {
+                state.captures++;
+                // Exercise full-size preview layouts with the tiny video fixture.
+                this.canvas.width = 1280;
+                this.canvas.height = 720;
+                return state.drawImage.call(this, source, 0, 0, 1280, 720);
+            }
             return state.drawImage.call(this, source, ...args);
         };
         proto.fillText = function (text, ...args) {
@@ -299,6 +308,12 @@ async function checkCaption(page, file, remote) {
                 if (hold) state.held.push(() => callback(blob));
                 else callback(blob);
             }, ...args);
+        };
+        HTMLImageElement.prototype.decode = function (...args) {
+            const hold = state.holdDecodeNext;
+            state.holdDecodeNext = false;
+            const decoded = state.decode.apply(this, args);
+            return hold ? decoded.then(() => new Promise(resolve => state.decoded.push(resolve))) : decoded;
         };
         window.fetch = async function (url, options) {
             if (options?.method === 'POST' && String(url).endsWith('/note')) {
@@ -358,6 +373,88 @@ async function checkCaption(page, file, remote) {
         await current.click();
         assert.equal(await tooltip.isVisible(), false);
 
+        for (const size of remote ? [{ width: 390, height: 844 }, { width: 390, height: 667 }]
+            : [{ width: 1280, height: 720 }, { width: 1920, height: 1080 },
+                { width: 390, height: 844 }, { width: 390, height: 667 }]) {
+            await page.setViewportSize(size);
+            await page.evaluate(() => {
+                const state = captionTest;
+                const selectors = ['#eudicContextDialog', '.eudic-context-row.is-current',
+                    '#eudicContextCurrent', '#eudicFrame', '[data-frame="zoom"]'];
+                const bounds = () => selectors.map(selector => {
+                    const rect = document.querySelector(selector).getBoundingClientRect();
+                    return [rect.x, rect.y, rect.width, rect.height];
+                });
+                const baseline = bounds();
+                state.stability = { samples: 0, failures: [] };
+                state.stabilityActive = true;
+                const sample = () => {
+                    const image = document.querySelector('#eudicFrame img');
+                    const badBounds = bounds().some((rect, i) => rect.some((value, j) => Math.abs(value - baseline[i][j]) > 0.5));
+                    state.stability.samples++;
+                    if (state.stability.failures.length < 8 && (badBounds || image.hidden || !image.complete || !image.naturalWidth)) {
+                        state.stability.failures.push({ badBounds, hidden: image.hidden,
+                            complete: image.complete, width: image.naturalWidth, bounds: bounds() });
+                    }
+                };
+                state.stabilityObserver = new MutationObserver(sample);
+                state.stabilityObserver.observe(document.getElementById('eudicFrame'),
+                    { subtree: true, attributes: true, childList: true });
+                const tick = () => {
+                    if (!state.stabilityActive) return;
+                    sample();
+                    state.stabilityFrame = requestAnimationFrame(tick);
+                };
+                tick();
+                state.holdDecodeNext = true;
+            });
+            const old = await preview.getAttribute('src');
+            await caption.check();
+            await page.waitForFunction(() => captionTest.decoded.length === 1);
+            assert.equal(await preview.getAttribute('src'), old, 'keep the old preview until decoding finishes');
+            const hint = await page.locator('#eudicFrame [role=status]').evaluate(el => ({
+                text: el.textContent, position: getComputedStyle(el).position,
+                bounds: el.getBoundingClientRect().toJSON(), frame: el.parentElement.getBoundingClientRect().toJSON()
+            }));
+            assert.match(hint.text, /正在更新画面/);
+            assert.equal(hint.position, 'absolute', 'updating must not add a layout row');
+            assert.ok(hint.bounds.left >= hint.frame.left && hint.bounds.right <= hint.frame.right);
+            await page.locator('#eudicContextDialog').screenshot({ path: path.join(root,
+                'test-results/eudic-frame', file + '-updating-' + size.width + 'x' + size.height + '.png') });
+            await page.evaluate(() => captionTest.decoded.shift()());
+            const updated = await waitForNewImage(old);
+            assert.ok(updated.height > plain.height);
+            await caption.uncheck();
+            const restored = await waitForNewImage(updated.src);
+            assert.equal(restored.hash, plain.hash);
+            const stability = await page.evaluate(async () => {
+                await new Promise(requestAnimationFrame);
+                await new Promise(requestAnimationFrame);
+                captionTest.stabilityActive = false;
+                captionTest.stabilityObserver.disconnect();
+                cancelAnimationFrame(captionTest.stabilityFrame);
+                return captionTest.stability;
+            });
+            assert.ok(stability.samples > 0);
+            assert.deepEqual(stability.failures, [], JSON.stringify({ size, stability }));
+        }
+        await page.setViewportSize(viewport);
+        const beforeRapidToggle = await digest();
+        await page.evaluate(() => { captionTest.holdDecodeNext = true; });
+        await caption.check();
+        await page.waitForFunction(() => captionTest.decoded.length === 1);
+        await page.evaluate(() => {
+            const checkbox = document.querySelector('[data-frame="caption"]');
+            for (let i = 0; i < 9; i++) {
+                checkbox.checked = !checkbox.checked;
+                checkbox.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+        });
+        assert.equal(await preview.getAttribute('src'), beforeRapidToggle.src);
+        await page.evaluate(() => captionTest.decoded.shift()());
+        assert.equal((await waitForNewImage(beforeRapidToggle.src)).hash, plain.hash,
+            'a superseded decoded image cannot replace the latest unchecked state');
+
         await caption.check();
         const withCaption = await waitForNewImage(plain.src);
         assert.equal(withCaption.width, plain.width);
@@ -385,6 +482,7 @@ async function checkCaption(page, file, remote) {
         assert.equal(reset.hash, withCaption.hash);
         assert.equal(await page.evaluate(() => captionTest.captures), captures, 'editing must reuse the clean frame');
         await include.uncheck();
+        assert.equal(await page.locator('[data-frame="zoom"]').isVisible(), false);
         assert.equal(await caption.isDisabled(), true);
         assert.equal(await caption.isChecked(), true);
         await include.check();
@@ -451,6 +549,19 @@ async function checkCaption(page, file, remote) {
         assert.equal((await digest()).height, plain.height, 'late encodes cannot overwrite the new dialog');
         await page.locator('#eudicContextCancel').click();
 
+        await openWord(page);
+        await preview.waitFor({ state: 'visible' });
+        await page.evaluate(() => { captionTest.holdDecodeNext = true; });
+        await caption.check();
+        await page.waitForFunction(() => captionTest.decoded.length === 1);
+        await page.locator('#eudicContextCancel').click();
+        await openWord(page);
+        await page.evaluate(() => captionTest.decoded.shift()());
+        await preview.waitFor({ state: 'visible' });
+        assert.equal(await caption.isChecked(), false);
+        assert.equal((await digest()).height, plain.height, 'late decoding cannot overwrite the reopened dialog');
+        await page.locator('#eudicContextCancel').click();
+
         const portrait = await page.evaluate(() => {
             const frame = document.createElement('canvas'); frame.width = 900; frame.height = 1600;
             const combined = SvpEudicFrame.composeCaption(frame, 'Take your time，慢慢来。');
@@ -479,9 +590,14 @@ async function checkCaption(page, file, remote) {
         await Promise.race([page.evaluate(() => {
             const state = captionTest;
             state.held.splice(0).forEach(release => release());
+            state.decoded.splice(0).forEach(release => release());
+            state.stabilityActive = false;
+            state.stabilityObserver?.disconnect();
+            cancelAnimationFrame(state.stabilityFrame);
             CanvasRenderingContext2D.prototype.drawImage = state.drawImage;
             CanvasRenderingContext2D.prototype.fillText = state.fillText;
             HTMLCanvasElement.prototype.toBlob = state.toBlob;
+            HTMLImageElement.prototype.decode = state.decode;
             window.fetch = state.fetch;
             Object.assign(testBook, state.book);
         }).catch(() => {}), new Promise(resolve => setTimeout(resolve, 2000))]);

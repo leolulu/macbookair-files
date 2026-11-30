@@ -2636,6 +2636,7 @@
         }
 
         .eudic-frame {
+            position: relative;
             margin: 0;
             padding: 8px 12px;
             border: 1px solid #dbe5f1;
@@ -2656,7 +2657,9 @@
         .eudic-frame-help { position: relative; display: inline-grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 1px solid #788193; border-radius: 50%; background: transparent; color: #788193; font: 12px/1 Arial, sans-serif; }
         .eudic-frame-help:hover { color: #3b6eb6; border-color: #3b6eb6; }
         .eudic-frame-tooltip { position: fixed; z-index: 1301; box-sizing: border-box; max-width: min(280px, calc(100vw - 24px)); padding: 8px 10px; border: 1px solid #d5dae4; border-radius: 7px; background: #ffffff; color: #526079; box-shadow: 0 4px 16px rgba(18, 27, 45, 0.16); font-size: 12px; line-height: 1.5; pointer-events: none; }
-        .eudic-frame .eudic-frame-preview { display: block; max-width: 100%; margin: 6px auto; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
+        .eudic-frame .eudic-frame-preview { display: flex; align-items: center; justify-content: center; width: 100%; max-width: 100%; height: min(180px, 20vh); margin: 6px auto; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
+        .eudic-frame .eudic-frame-preview[hidden] { display: none; }
+        .eudic-frame [role=status].is-updating { position: absolute; left: 12px; bottom: 10px; box-sizing: border-box; max-width: calc(100% - 24px); padding: 3px 7px; border: 1px solid #dbe5f1; border-radius: 6px; background: rgba(255, 255, 255, 0.94); color: #526079; font-size: 12px; line-height: 1.5; pointer-events: none; }
         .eudic-frame img { display: block; max-width: 100%; max-height: min(180px, 20vh); margin: 0 auto; }
         .eudic-frame output { color: #788193; font-size: 12px; font-variant-numeric: tabular-nums; }
         .eudic-frame input[type=range]:not([hidden]) { display: block; width: 100%; margin: 8px 0; }
@@ -2933,6 +2936,10 @@
             .eudic-context-current-label {
                 min-width: 0;
                 overflow-wrap: anywhere;
+            }
+
+            .eudic-frame .eudic-frame-preview {
+                height: min(220px, 25vh);
             }
 
             .eudic-frame img {

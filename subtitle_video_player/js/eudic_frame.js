@@ -287,9 +287,13 @@
                 });
                 document.body.appendChild(zoom);
                 closeButton.focus({ preventScroll: true });
-            } catch (error) { message.textContent = error.message; }
+            } catch (error) { setMessage(error.message); }
         });
 
+        function setMessage(text, updating) {
+            message.textContent = text;
+            message.classList.toggle('is-updating', Boolean(updating));
+        }
         function clearImage() {
             preview.hidden = true;
             zoomButton.hidden = true;
@@ -310,7 +314,7 @@
         function showError(error) {
             clearImage();
             lastError = error.name === 'SecurityError' ? '视频来源未允许读取画面' : error.message;
-            message.textContent = lastError;
+            setMessage(lastError);
             retry.hidden = !target;
             textOnly.hidden = false;
         }
@@ -320,30 +324,39 @@
                 // Coalesce edits while an uncancellable JPEG encode is in flight.
                 while (source && include.checked && frame && !renderTimer && renderedRevision !== revision) {
                     var currentRevision = revision, currentFrame = frame;
-                    var canvas;
+                    var canvas, nextUrl = '';
                     try {
                         canvas = caption.checked ? composeCaption(currentFrame, captionText) : currentFrame;
                         var nextBlob = await new Promise(function (resolve) { canvas.toBlob(resolve, 'image/jpeg', 0.87); });
                         if (currentRevision !== revision || frame !== currentFrame || !include.checked || !source) continue;
                         if (!nextBlob || !nextBlob.size || nextBlob.type !== 'image/jpeg') throw new Error('浏览器未能导出 JPEG 截图');
-                        clearImage();
+                        nextUrl = URL.createObjectURL(nextBlob);
+                        var nextPreview = preview.cloneNode(false);
+                        nextPreview.src = nextUrl;
+                        await nextPreview.decode();
+                        if (currentRevision !== revision || frame !== currentFrame || !include.checked || !source) continue;
+                        var previousUrl = url;
                         blob = nextBlob;
                         renderedRevision = currentRevision;
-                        url = URL.createObjectURL(blob);
-                        preview.src = url;
-                        preview.hidden = false;
+                        url = nextUrl;
+                        nextUrl = '';
+                        nextPreview.hidden = false;
+                        preview.replaceWith(nextPreview);
+                        preview = nextPreview;
                         zoomButton.hidden = false;
+                        if (previousUrl) URL.revokeObjectURL(previousUrl);
                         var ms = Math.round(frameTime * 1000);
                         clock.textContent = Math.floor(ms / 60000) + ':' + String(Math.floor(ms / 1000) % 60).padStart(2, '0')
                             + '.' + String(ms % 1000).padStart(3, '0');
                         retry.hidden = true;
                         textOnly.hidden = true;
-                        message.textContent = '';
+                        setMessage('');
                     } catch (error) {
                         if (currentRevision !== revision || frame !== currentFrame || !include.checked || !source) continue;
                         renderedRevision = currentRevision;
                         showError(error);
                     } finally {
+                        if (nextUrl) URL.revokeObjectURL(nextUrl);
                         if (canvas && canvas !== currentFrame) { canvas.width = 0; canvas.height = 0; }
                     }
                 }
@@ -352,7 +365,7 @@
         }
         function scheduleRender(delay) {
             if (!source || !include.checked || !frame || framePending) return;
-            message.textContent = '正在更新画面…';
+            setMessage('正在更新画面…', true);
             if (delay) renderTimer = setTimeout(function () { renderTimer = null; renderImage(); }, delay);
             else renderImage();
         }
@@ -371,6 +384,7 @@
             hideHelp();
             stopReader();
             clearImage();
+            setMessage('');
             frame = null;
             captionText = '';
             source = '';
@@ -391,7 +405,7 @@
                 stopReader();
                 clearImage();
                 slider.hidden = true;
-                message.textContent = '';
+                setMessage('');
                 return;
             }
             var request = new AbortController();
@@ -399,8 +413,7 @@
             var time = Number(slider.value);
             if (frame && frameTime === time) { scheduleRender(0); return; }
             frame = null;
-            clearImage();
-            message.textContent = '正在截取画面…';
+            setMessage('正在截取画面…', !preview.hidden);
             framePending = (async function () {
                 try {
                     if (!target) throw new Error('无法确定所选字幕在视频中的时间');
