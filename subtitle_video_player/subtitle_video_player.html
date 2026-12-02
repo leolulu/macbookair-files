@@ -7507,6 +7507,13 @@
             document.getElementById('video').addEventListener('loadstart', function () {
                 resetFastForwardState();
                 document.getElementById('videoDurationInfo').innerHTML = "⏱️";
+                document.getElementById('progress-bar').style.width = '0%';
+                document.getElementById('progress-bar-temp').style.display = 'none';
+                document.getElementById('progress-bar-shade').style.display = 'none';
+                if (hideProgressBarTempTimer) {
+                    clearTimeout(hideProgressBarTempTimer);
+                    hideProgressBarTempTimer = null;
+                }
             });
 
             document.getElementById('video').addEventListener('ended', resetFastForwardState);
