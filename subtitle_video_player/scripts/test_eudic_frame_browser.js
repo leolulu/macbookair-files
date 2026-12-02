@@ -57,6 +57,11 @@ async function checkSelectionCases(page) {
         })),
         { name: 'three-overlapping-phrases', text: 'very very very very good.', words: ['very', ' very', ' very', ' very', ' good.'],
             span: 1, token: 'very', endSpan: 2, endToken: 'very', surface: 'very very', marked: 'very **very very** very good.' },
+        { name: 'caption-wrapped-phrase', text: 'We can keep moving toward the light even when the road ahead feels uncertain.',
+            words: ['We', ' can', ' keep', ' moving', ' toward', ' the', ' light', ' even', ' when', ' the', ' road', ' ahead', ' feels', ' uncertain.'],
+            span: 2, token: 'keep', endSpan: 13, endToken: 'uncertain',
+            surface: 'keep moving toward the light even when the road ahead feels uncertain',
+            marked: 'We can **keep moving toward the light even when the road ahead feels uncertain**.', captionLines: 2 },
         { name: 'backward-mouse-selection', text: 'Go Go… now', words: ['Go', 'Go', '...', 'now'],
             span: 1, token: 'Go', surface: 'Go', backward: true, marked: 'Go **Go**… now' },
         { name: 'confirmed-prefixed-occurrence', text: 'a --a small problem.', words: ['a', ' --a', ' small', ' problem.'],
@@ -168,18 +173,30 @@ async function checkSelectionCases(page) {
             await assertColor(page, item.color);
         }
         assert.equal(await page.locator('#eudicContextSurfaceWord').innerText(), item.surface, item.name);
+        let originalMarked;
+        if (item.invalid) {
+            originalMarked = await page.locator('#eudicContextPreview').evaluate(el => Array.from(el.childNodes).map(node =>
+                node.nodeName === 'STRONG' ? '**' + node.textContent + '**' : node.textContent).join(''));
+            await page.locator('[data-frame="caption"]').check();
+            await assertCaptionColors(page, originalMarked, item.name + ' original');
+        }
         if (item.edited) await page.locator('#eudicContextCurrent').fill(item.edited);
         if (item.invalid) {
             assert.equal(await page.locator('#eudicContextSubmit').isDisabled(), true, item.name);
             assert.equal(await page.locator('#eudicContextPreview strong').count(), 0, item.name);
+            await assertCaptionColors(page, null, item.name + ' clears stale highlight');
             await page.locator('#eudicContextReset').click();
             assert.equal(await page.locator('#eudicContextSubmit').isEnabled(), true, item.name + ' restore');
+            await assertCaptionColors(page, originalMarked, item.name + ' restore');
             await page.locator('#eudicContextCancel').click();
             continue;
         }
         const marked = await page.locator('#eudicContextPreview').evaluate(el => Array.from(el.childNodes).map(node =>
             node.nodeName === 'STRONG' ? '**' + node.textContent + '**' : node.textContent).join(''));
         assert.equal(marked, item.previewMarked || item.marked, item.name + ' preview');
+        await page.locator('[data-frame="caption"]').check();
+        const captionPixels = await assertCaptionColors(page, item.marked, item.name);
+        if (item.captionLines) assert.ok(captionPixels.lines >= item.captionLines, item.name + ' crosses lines');
         const entry = await page.locator('#eudicContextEntryWord').inputValue();
         if (item.entry) assert.equal(entry, item.entry, item.name + ' preserves actual selection');
         await page.evaluate(() => Object.assign(testBook, { word: null, note: null, requests: [] }));
@@ -270,6 +287,64 @@ async function assertColor(page, expectedChannel) {
     });
     assert.ok(color[expectedChannel] > 240, String(color));
     assert.ok(color.every((value, index) => index === expectedChannel || value < 10), String(color));
+}
+
+async function assertCaptionColors(page, marked, label) {
+    await page.waitForFunction(() => {
+        const image = document.querySelector('#eudicFrame img');
+        const video = document.querySelector('#video');
+        return !image.hidden && image.complete && image.naturalWidth &&
+            image.naturalHeight > image.naturalWidth * video.videoHeight / video.videoWidth &&
+            !document.querySelector('#eudicFrame [role=status]').textContent;
+    });
+    const pixels = await page.locator('#eudicFrame img').evaluate(async (image, marked) => {
+        await image.decode();
+        const text = document.querySelector('#eudicContextCurrent').value.replace(/\s+/g, ' ').trim();
+        const start = marked === null ? -1 : marked.indexOf('**');
+        const end = marked === null ? -1 : marked.indexOf('**', start + 2) - 2;
+        const video = document.querySelector('#video');
+        const frameScale = Math.min(1, 1600 / Math.max(video.videoWidth, video.videoHeight));
+        const width = Math.max(1, Math.round(video.videoWidth * frameScale));
+        const height = Math.max(1, Math.round(video.videoHeight * frameScale));
+        const canvas = document.createElement('canvas');
+        canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(image, 0, 0);
+        const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        const layout = SvpEudicFrame.layoutCaption(text, width, (line, font) => {
+            ctx.font = font; return ctx.measureText(line).width;
+        });
+        ctx.font = layout.font;
+        const scale = Math.min(1, 1600 / Math.max(width, height + layout.height));
+        const boxes = [];
+        layout.lines.forEach((line, index) => {
+            const from = Math.max(0, start - layout.lineStarts[index]);
+            const until = Math.min(line.length, end - layout.lineStarts[index]);
+            if (start < 0 || from >= until) return;
+            const left = (width - ctx.measureText(line).width) / 2;
+            boxes.push({ left: (left + ctx.measureText(line.slice(0, from)).width) * scale - 3,
+                right: (left + ctx.measureText(line.slice(0, until)).width) * scale + 3,
+                top: (height + layout.paddingY + layout.lineHeight * index) * scale - 3,
+                bottom: (height + layout.paddingY + layout.lineHeight * (index + 1)) * scale + 3 });
+        });
+        let orange = 0, outside = 0;
+        for (let y = Math.ceil((height + layout.paddingY) * scale); y < canvas.height; y++) {
+            for (let x = 0; x < canvas.width; x++) {
+                const i = (y * canvas.width + x) * 4;
+                const [r, g, b] = data.subarray(i, i + 3);
+                if (r > 120 && g > 65 && b < 135 && r > g + 25 && g > b + 25) {
+                    orange++;
+                    if (!boxes.some(box => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom)) outside++;
+                }
+            }
+        }
+        return { orange, outside, lines: boxes.length, expected: marked === null ? text : marked.replace(/\*\*/g, ''), text };
+    }, marked);
+    assert.equal(pixels.text, pixels.expected, label);
+    assert.equal(pixels.outside, 0, label + ' only the confirmed range is orange: ' + JSON.stringify(pixels));
+    if (marked === null) assert.equal(pixels.orange, 0, label);
+    else assert.ok(pixels.orange > 0, label + ' target has orange pixels');
+    return pixels;
 }
 
 async function checkCaption(page, file, remote) {
@@ -569,7 +644,7 @@ async function checkCaption(page, file, remote) {
         });
         assert.equal(portrait.height, 1600);
         assert.ok(portrait.width < 900);
-        await page.evaluate(() => {
+        const captionRendering = await page.evaluate(() => {
             const frame = document.createElement('canvas'); frame.width = 1280; frame.height = 720;
             const ctx = frame.getContext('2d');
             const sky = ctx.createLinearGradient(0, 0, 1280, 720);
@@ -579,9 +654,27 @@ async function checkCaption(page, file, remote) {
             ctx.textAlign = 'center'; ctx.fillText('原片自带的文字保持原样', 640, 665);
             const image = document.createElement('img'); image.id = 'caption-render-fixture';
             image.style.cssText = 'display:block;width:720px;max-width:100%;height:auto';
-            image.src = SvpEudicFrame.composeCaption(frame, "Go again, even when the road ahead is uncertain. 慢慢来，每一步都有意义。").toDataURL('image/jpeg', 0.87);
+            const sentence = 'Go again, even when the road ahead is uncertain. 慢慢来，每一步都有意义。';
+            const plain = SvpEudicFrame.composeCaption(frame, sentence);
+            const colored = SvpEudicFrame.composeCaption(frame, sentence,
+                { start: sentence.indexOf('even'), end: sentence.indexOf('. 慢') });
+            image.src = colored.toDataURL('image/jpeg', 0.87);
             document.body.appendChild(image);
+            const before = plain.getContext('2d').getImageData(0, 0, plain.width, plain.height).data;
+            const after = colored.getContext('2d').getImageData(0, 0, colored.width, colored.height).data;
+            let orange = 0, white = 0, changedRed = 0;
+            for (let i = frame.height * colored.width * 4; i < after.length; i += 4) {
+                if (after[i] === 255 && after[i + 1] === 173 && after[i + 2] === 51) orange++;
+                if (after[i] === 255 && after[i + 1] === 255 && after[i + 2] === 255) white++;
+                // White and #FFAD33 share red=255: identical red pixels prove the glyph mask is unchanged.
+                if (before[i] !== after[i]) changedRed++;
+            }
+            return { orange, white, changedRed, sameSize: plain.width === colored.width && plain.height === colored.height };
         });
+        assert.ok(captionRendering.orange > 20, 'the caption uses exactly #FFAD33 before JPEG encoding');
+        assert.ok(captionRendering.white > 20, 'surrounding text stays white');
+        assert.equal(captionRendering.changedRed, 0, 'color does not change glyph shape, antialiasing or background');
+        assert.equal(captionRendering.sameSize, true, 'color does not change layout');
         fs.mkdirSync(path.join(root, 'test-results/eudic-frame'), { recursive: true });
         await page.locator('#caption-render-fixture').screenshot({ path: path.join(root, 'test-results/eudic-frame', file + '-caption.png') });
         await page.locator('#caption-render-fixture').evaluate(image => image.remove());

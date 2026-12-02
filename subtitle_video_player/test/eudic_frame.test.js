@@ -142,6 +142,23 @@ test('caption wrapping supports Chinese, mixed text and words wider than the pic
     assert.equal(layoutCaption(' \n ', 800, measureCaption).height, 0);
 });
 
+test('caption lines retain source offsets across repeated words, normalized spaces and split words', () => {
+    for (const text of ['  Go\nagain. Go again. Go left.  ',
+        '慢慢来，Cafe\u0301 👨‍👩‍👧‍👦 Go again. Go again.',
+        'ThisIsAnExceptionallyLongWordWithoutSpacesThatStillNeedsToWrapCorrectly.']) {
+        for (const width of [160, 300, 800]) {
+            const layout = layoutCaption(text, width, measureCaption);
+            assert.equal(layout.text, text.replace(/\s+/g, ' ').trim());
+            assert.equal(layout.lineStarts.length, layout.lines.length);
+            layout.lines.forEach((line, index) => {
+                const start = layout.lineStarts[index];
+                assert.equal(layout.text.slice(start, start + line.length), line);
+                if (index) assert.ok(start >= layout.lineStarts[index - 1] + layout.lines[index - 1].length);
+            });
+        }
+    }
+});
+
 test('caption fallback preserves combining marks and joined emoji without Intl.Segmenter', () => {
     const fs = require('node:fs');
     const vm = require('node:vm');

@@ -3218,7 +3218,7 @@
                                     <button type="button" class="eudic-frame-help" data-frame="caption-help" aria-label="字幕说明" aria-describedby="eudicFrameCaptionHelp" aria-expanded="false">?</button>
                                 </div>
                             </div>
-                            <span id="eudicFrameCaptionHelp" class="eudic-frame-tooltip" role="tooltip" hidden>将编辑后的当前句放在画面下方，随图片保存。</span>
+                            <span id="eudicFrameCaptionHelp" class="eudic-frame-tooltip" role="tooltip" hidden>将编辑后的当前句放在画面下方，选中的原词以橘色显示，随图片保存。</span>
                             <input type="range" step="any" aria-label="在原字幕时间内选择画面" hidden>
                             <button type="button" class="eudic-frame-preview" data-frame="zoom" aria-label="放大查看将保存的图片" hidden><img alt="将随生词保存的视频画面" hidden></button>
                             <span role="status" aria-live="polite"></span>
@@ -9969,7 +9969,11 @@
                     var match = getEudicEditedWordMatch();
                     var entryValidation = getEudicEntryWordValidation();
                     renderEudicContextPreview(match);
-                    framePicker.setCaptionText(normalizeEudicContextText(eudicContextCurrentInput.value));
+                    var captionText = normalizeEudicContextText(eudicContextCurrentInput.value);
+                    var captionHighlight = match ? window.SvpEudic.getCurrentLineSelection(captionText,
+                        captionText.slice(match.occurrence.start, match.occurrence.start + match.occurrence.length),
+                        match.occurrence.start) : null;
+                    framePicker.setCaptionText(captionText, captionHighlight);
                     eudicContextEntryHelp.textContent = entryValidation.valid
                         ? '可修改为原形，例如 tried → try'
                         : entryValidation.message;

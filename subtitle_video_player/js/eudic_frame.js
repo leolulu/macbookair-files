@@ -126,11 +126,24 @@
             });
         });
         if (line.trim()) lines.push(line.trimEnd());
-        return { lines: lines, font: font, fontSize: size, lineHeight: lineHeight, paddingY: paddingY,
+        var cursor = 0;
+        var lineStarts = lines.map(function (textLine) {
+            while (text.charAt(cursor) === ' ') cursor += 1;
+            var start = cursor;
+            cursor += textLine.length;
+            return start;
+        });
+        return { text: text, lines: lines, lineStarts: lineStarts, font: font, fontSize: size, lineHeight: lineHeight, paddingY: paddingY,
             height: lines.length ? lines.length * lineHeight + paddingY * 2 : 0 };
     }
 
-    function composeCaption(frame, text) {
+    function captionRange(text, range) {
+        if (!range || !Number.isInteger(range.start) || !Number.isInteger(range.end) ||
+            range.start < 0 || range.end <= range.start || range.end > text.length) return null;
+        return { start: range.start, end: range.end };
+    }
+
+    function composeCaption(frame, text, highlight) {
         var canvas = document.createElement('canvas');
         var context = canvas.getContext('2d');
         var layout = layoutCaption(text, frame.width, function (line, font) {
@@ -138,6 +151,7 @@
             return context.measureText(line).width;
         });
         if (!layout.height) return frame;
+        highlight = captionRange(layout.text, highlight);
         var scale = Math.min(1, MAX_FRAME_SIZE / Math.max(frame.width, frame.height + layout.height));
         if (layout.fontSize * scale < Math.min(20, layout.fontSize)) throw new Error(CAPTION_ERROR);
         canvas.width = Math.max(1, Math.round(frame.width * scale));
@@ -147,11 +161,28 @@
         context.fillStyle = '#17191d';
         context.fillRect(0, frame.height, frame.width, layout.height);
         context.font = layout.font;
-        context.fillStyle = '#ffffff';
         context.textAlign = 'center';
         context.textBaseline = 'middle';
         layout.lines.forEach(function (line, index) {
-            context.fillText(line, frame.width / 2, frame.height + layout.paddingY + layout.lineHeight * (index + 0.5));
+            var y = frame.height + layout.paddingY + layout.lineHeight * (index + 0.5);
+            context.fillStyle = '#ffffff';
+            var start = highlight ? Math.max(0, highlight.start - layout.lineStarts[index]) : 0;
+            var end = highlight ? Math.min(line.length, highlight.end - layout.lineStarts[index]) : 0;
+            if (start < end) {
+                var left = (frame.width - context.measureText(line).width) / 2;
+                var from = (left + context.measureText(line.slice(0, start)).width) / frame.width;
+                var until = (left + context.measureText(line.slice(0, end)).width) / frame.width;
+                // Hard color stops preserve shaping, spacing and antialiasing in one text draw.
+                var colors = context.createLinearGradient(0, 0, frame.width, 0);
+                colors.addColorStop(0, '#ffffff');
+                colors.addColorStop(from, '#ffffff');
+                colors.addColorStop(from, '#ffad33');
+                colors.addColorStop(until, '#ffad33');
+                colors.addColorStop(until, '#ffffff');
+                colors.addColorStop(1, '#ffffff');
+                context.fillStyle = colors;
+            }
+            context.fillText(line, frame.width / 2, y);
         });
         return canvas;
     }
@@ -212,7 +243,7 @@
         var tooltip = box.querySelector('[role=tooltip]');
         var zoomButton = box.querySelector('[data-frame="zoom"]');
         var source = '', target = null, video = null, controller = null, framePending = null, url = '';
-        var frame = null, frameTime = 0, captionText = '', revision = 0, renderedRevision = -1;
+        var frame = null, frameTime = 0, captionText = '', captionHighlight = null, revision = 0, renderedRevision = -1;
         var blob = null, rendering = null, renderTimer = null, lastError = '', zoom = null, helpPinned = false;
 
         function hideHelp() {
@@ -326,7 +357,7 @@
                     var currentRevision = revision, currentFrame = frame;
                     var canvas, nextUrl = '';
                     try {
-                        canvas = caption.checked ? composeCaption(currentFrame, captionText) : currentFrame;
+                        canvas = caption.checked ? composeCaption(currentFrame, captionText, captionHighlight) : currentFrame;
                         var nextBlob = await new Promise(function (resolve) { canvas.toBlob(resolve, 'image/jpeg', 0.87); });
                         if (currentRevision !== revision || frame !== currentFrame || !include.checked || !source) continue;
                         if (!nextBlob || !nextBlob.size || nextBlob.type !== 'image/jpeg') throw new Error('浏览器未能导出 JPEG 截图');
@@ -387,6 +418,7 @@
             setMessage('');
             frame = null;
             captionText = '';
+            captionHighlight = null;
             source = '';
             target = null;
             box.hidden = true;
@@ -490,10 +522,14 @@
             open: open, close: close,
             includesImage: function () { return Boolean(source && include.checked); },
             setBusy: function (busy) { box.disabled = busy; if (busy) hideHelp(); },
-            setCaptionText: function (text) {
+            setCaptionText: function (text, range) {
                 var normalized = String(text || '').replace(/\s+/g, ' ').trim();
-                if (normalized === captionText) return;
+                var highlight = captionRange(normalized, range);
+                var sameHighlight = highlight ? captionHighlight && highlight.start === captionHighlight.start
+                    && highlight.end === captionHighlight.end : !captionHighlight;
+                if (normalized === captionText && sameHighlight) return;
                 captionText = normalized;
+                captionHighlight = highlight;
                 if (caption.checked) { invalidate(); scheduleRender(180); }
             },
             imageForSubmit: imageForSubmit

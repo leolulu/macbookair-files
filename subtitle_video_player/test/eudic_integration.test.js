@@ -299,6 +299,7 @@ test('confirmed selection formatting stays inside its source range and preserves
             const formatted = eudic.formatCurrentLine(line, surface, start);
             const boldStart = formatted.indexOf('**');
             const boldEnd = formatted.indexOf('**', boldStart + 2) - 2;
+            assert.deepEqual(eudic.getCurrentLineSelection(line, surface, start), { start: boldStart, end: boldEnd });
             assert.ok(boldStart >= start && boldEnd > boldStart && boldEnd <= start + surface.length, line);
             assert.equal(formatted.replace(/\*\*/g, ''), line);
         }

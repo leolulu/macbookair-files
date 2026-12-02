@@ -286,7 +286,7 @@
         }, candidates[0]);
     }
 
-    function formatCurrentLine(sentence, selectedText, approximateStart) {
+    function getCurrentLineSelection(sentence, selectedText, approximateStart) {
         var source = String(sentence || '').trim();
         var original = String(selectedText || '').replace(/\s+/g, ' ').trim();
         // Preserve a word-final elision mark; paired quotation marks remain punctuation.
@@ -301,11 +301,17 @@
         if (start < 0) {
             throw new Error('无法在当前字幕中定位选中的词条');
         }
-        return escapeMarkdownInline(source.slice(0, start))
+        return { start: start, end: start + selected.length };
+    }
+
+    function formatCurrentLine(sentence, selectedText, approximateStart) {
+        var source = String(sentence || '').trim();
+        var selection = getCurrentLineSelection(source, selectedText, approximateStart);
+        return escapeMarkdownInline(source.slice(0, selection.start))
             + '**'
-            + escapeMarkdownInline(source.slice(start, start + selected.length))
+            + escapeMarkdownInline(source.slice(selection.start, selection.end))
             + '**'
-            + escapeMarkdownInline(source.slice(start + selected.length));
+            + escapeMarkdownInline(source.slice(selection.end));
     }
 
     function buildNote(options) {
@@ -604,6 +610,7 @@
         expandSelectionToWordBoundaries: expandSelectionToWordBoundaries,
         mapTextSelection: mapTextSelection,
         findSelectionStart: findSelectionStart,
+        getCurrentLineSelection: getCurrentLineSelection,
         formatCurrentLine: formatCurrentLine,
         buildNote: buildNote,
         buildNoteFromContext: buildNoteFromContext,
