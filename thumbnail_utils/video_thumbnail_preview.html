@@ -1580,9 +1580,9 @@
                 this.updateGridDisplay();
                 this.initDragAndDrop();
                 this.initKeyboardEvents();
+                this.initPasteShortcut();
                 this.initWindowResizeListener();
                 this.initCropControls();
-                // 移除剪贴板监听功能
 
                 // 页面卸载时清理资源
                 window.addEventListener('beforeunload', () => this.cleanupAllResources());
@@ -1869,6 +1869,77 @@
                             break;
                     }
                 });
+            }
+
+            // 判断元素是否为可文本输入控件（输入框、文本域、contenteditable）
+            isTextEntryElement(element) {
+                if (!element || element.nodeType !== Node.ELEMENT_NODE) return false;
+                if (element.isContentEditable) return true;
+
+                if (element.tagName === 'TEXTAREA') return true;
+                if (element.tagName !== 'INPUT') return false;
+
+                const type = (element.type || 'text').toLowerCase();
+                return ![
+                    'button',
+                    'checkbox',
+                    'color',
+                    'file',
+                    'hidden',
+                    'image',
+                    'radio',
+                    'range',
+                    'reset',
+                    'submit'
+                ].includes(type);
+            }
+
+            // 初始化 Ctrl/Cmd+V 快捷加载远程视频
+            initPasteShortcut() {
+                this.pasteShortcutArmed = false;
+
+                document.addEventListener('keydown', (e) => {
+                    if (e.repeat) return;
+                    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+                    const key = (e.key || '').toLowerCase();
+                    if (key !== 'v' && e.code !== 'KeyV') return;
+                    this.pasteShortcutArmed = true;
+                }, true);
+
+                document.addEventListener('keyup', () => {
+                    this.pasteShortcutArmed = false;
+                }, true);
+
+                document.addEventListener('paste', (e) => {
+                    const armed = this.pasteShortcutArmed;
+                    this.pasteShortcutArmed = false;
+                    if (!armed) return;
+
+                    if (this.cropDialogOpen || this.isLoading) return;
+                    if (this.isTextEntryElement(document.activeElement)) return;
+
+                    const clipboardData = e.clipboardData || window.clipboardData;
+                    if (!clipboardData) return;
+
+                    const pastedText = clipboardData.getData('text/plain') || clipboardData.getData('text');
+                    if (!pastedText) return;
+
+                    const url = pastedText.trim();
+                    if (!url) return;
+
+                    e.preventDefault();
+                    e.stopPropagation();
+
+                    switchTab('remote');
+
+                    const input = document.getElementById('remoteUrlInput');
+                    if (input) {
+                        input.value = url;
+                    }
+
+                    this.loadRemoteVideo(url);
+                    this.showNotification('正在从剪贴板加载远程视频');
+                }, true);
             }
 
             // 初始化窗口大小改变监听
@@ -4176,6 +4247,7 @@
                     border-radius: 4px;
                     z-index: 1000;
                     font-size: 14px;
+                    pointer-events: none;
                     box-shadow: 0 2px 10px rgba(0,0,0,0.2);
                     animation: slideIn 0.3s ease-out;
                 `;
@@ -4327,9 +4399,6 @@
                     }
                 });
             }
-
-            // 移除剪贴板监听功能，避免用户困惑
-            // 用户需要手动粘贴URL到输入框，然后点击确认按钮加载
 
             // 创建或更新统一的进度条
             createOrUpdateProgressBar() {
