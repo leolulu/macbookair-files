@@ -1822,11 +1822,9 @@
                         return;
                     }
 
-                    // 检查是否有输入框获得了焦点
-                    if (document.activeElement &&
-                        (document.activeElement.tagName === 'INPUT' ||
-                            document.activeElement.tagName === 'TEXTAREA')) {
-                        return; // 如果正在输入，跳过键盘事件
+                    // 可文本输入控件聚焦时跳过键盘事件
+                    if (this.isTextEntryElement(document.activeElement)) {
+                        return;
                     }
 
                     // 文件导航只依赖本地文件列表，不依赖视频加载和分页状态
