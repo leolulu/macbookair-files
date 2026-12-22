@@ -1581,6 +1581,7 @@
                 this.initDragAndDrop();
                 this.initKeyboardEvents();
                 this.initPasteShortcut();
+                this.initRemoteUrlRightClickLoad();
                 this.initWindowResizeListener();
                 this.initCropControls();
 
@@ -1928,16 +1929,69 @@
                     e.preventDefault();
                     e.stopPropagation();
 
-                    switchTab('remote');
-
-                    const input = document.getElementById('remoteUrlInput');
-                    if (input) {
-                        input.value = url;
-                    }
-
-                    this.loadRemoteVideo(url);
-                    this.showNotification('正在从剪贴板加载远程视频');
+                    this.loadRemoteVideoFromClipboard(url);
                 }, true);
+            }
+
+            // 同步远程 Tab 与输入框内容并加载剪贴板 URL（Ctrl+V 与输入框右键共用）
+            loadRemoteVideoFromClipboard(url) {
+                switchTab('remote');
+
+                const input = document.getElementById('remoteUrlInput');
+                if (input) {
+                    input.value = url;
+                }
+
+                this.loadRemoteVideo(url);
+                this.showNotification('正在从剪贴板加载远程视频');
+            }
+
+            // 初始化远程 URL 输入框右键直接读取剪贴板加载
+            initRemoteUrlRightClickLoad() {
+                const input = document.getElementById('remoteUrlInput');
+                if (!input) return;
+
+                this.remoteUrlRightClickPending = false;
+
+                input.addEventListener('contextmenu', async (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+
+                    if (this.cropDialogOpen || this.isLoading || this.remoteUrlRightClickPending) return;
+
+                    this.remoteUrlRightClickPending = true;
+                    try {
+                        if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+                            const permission = await navigator.permissions.query({ name: 'clipboard-read' });
+                            if (permission.state === 'denied') {
+                                this.showNotification('剪贴板权限已被阻止：请在地址栏网站设置中将"剪贴板"改为允许后重试', true);
+                                return;
+                            }
+                        }
+
+                        const pastedText = await navigator.clipboard.readText();
+                        if (this.cropDialogOpen || this.isLoading) return;
+
+                        const url = (pastedText || '').trim();
+                        if (!url) {
+                            this.showNotification('剪贴板为空，请先复制视频链接', true);
+                            return;
+                        }
+
+                        this.loadRemoteVideoFromClipboard(url);
+                        // 与回车加载一致释放输入框焦点，保证方向键翻页与全局 Ctrl+V 可用
+                        input.blur();
+                    } catch (error) {
+                        console.error('右键读取剪贴板失败:', error);
+                        if (error && error.name === 'NotAllowedError') {
+                            this.showNotification('读取剪贴板被拒绝：请在地址栏网站设置中将"剪贴板"改为允许后重试', true);
+                        } else {
+                            this.showNotification('读取剪贴板失败，请检查浏览器剪贴板权限', true);
+                        }
+                    } finally {
+                        this.remoteUrlRightClickPending = false;
+                    }
+                });
             }
 
             // 初始化窗口大小改变监听
