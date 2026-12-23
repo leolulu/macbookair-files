@@ -1581,7 +1581,6 @@
                 this.initDragAndDrop();
                 this.initKeyboardEvents();
                 this.initPasteShortcut();
-                this.initRemoteUrlRightClickLoad();
                 this.initWindowResizeListener();
                 this.initCropControls();
 
@@ -1896,11 +1895,36 @@
             // 初始化 Ctrl/Cmd+V 快捷加载远程视频
             initPasteShortcut() {
                 this.pasteShortcutArmed = false;
+                this.remoteUrlNativePastePending = false;
+
+                const clearRemoteUrlNativePaste = () => {
+                    this.remoteUrlNativePastePending = false;
+                };
+                const remoteUrlInput = document.getElementById('remoteUrlInput');
+                if (remoteUrlInput) {
+                    // 只记录原生右键菜单已打开，不拦截菜单；下一次原生 paste 才自动加载
+                    remoteUrlInput.addEventListener('contextmenu', () => {
+                        this.remoteUrlNativePastePending = true;
+                    });
+                    // 原生菜单的复制、剪切、全选及其他编辑操作也不应留下粘贴标记
+                    ['copy', 'cut', 'select', 'input', 'blur'].forEach(type => {
+                        remoteUrlInput.addEventListener(type, clearRemoteUrlNativePaste);
+                    });
+                }
+
+                // 菜单取消或用户转向其他操作后，不把旧的菜单状态带入后续粘贴
+                document.addEventListener('pointerdown', (e) => {
+                    if (e.button !== 2) clearRemoteUrlNativePaste();
+                }, true);
 
                 document.addEventListener('keydown', (e) => {
+                    const key = (e.key || '').toLowerCase();
+                    if (key === 'escape' || (key === 'insert' && e.shiftKey) ||
+                        ((e.ctrlKey || e.metaKey) && (key === 'v' || e.code === 'KeyV'))) {
+                        clearRemoteUrlNativePaste();
+                    }
                     if (e.repeat) return;
                     if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
-                    const key = (e.key || '').toLowerCase();
                     if (key !== 'v' && e.code !== 'KeyV') return;
                     this.pasteShortcutArmed = true;
                 }, true);
@@ -1912,6 +1936,8 @@
                 document.addEventListener('paste', (e) => {
                     const armed = this.pasteShortcutArmed;
                     this.pasteShortcutArmed = false;
+                    // 捕获阶段会先于输入框的 onpaste 执行，随事件保留来源供其区分菜单粘贴
+                    e.__fromKeyboardPaste = armed;
                     if (!armed) return;
 
                     if (this.cropDialogOpen || this.isLoading) return;
@@ -1929,14 +1955,13 @@
                     e.preventDefault();
                     e.stopPropagation();
 
+                    switchTab('remote');
                     this.loadRemoteVideoFromClipboard(url);
                 }, true);
             }
 
-            // 同步远程 Tab 与输入框内容并加载剪贴板 URL（Ctrl+V 与输入框右键共用）
+            // 同步输入框内容并加载剪贴板 URL（Ctrl+V 与原生菜单粘贴共用）
             loadRemoteVideoFromClipboard(url) {
-                switchTab('remote');
-
                 const input = document.getElementById('remoteUrlInput');
                 if (input) {
                     input.value = url;
@@ -1944,54 +1969,6 @@
 
                 this.loadRemoteVideo(url);
                 this.showNotification('正在从剪贴板加载远程视频');
-            }
-
-            // 初始化远程 URL 输入框右键直接读取剪贴板加载
-            initRemoteUrlRightClickLoad() {
-                const input = document.getElementById('remoteUrlInput');
-                if (!input) return;
-
-                this.remoteUrlRightClickPending = false;
-
-                input.addEventListener('contextmenu', async (e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-
-                    if (this.cropDialogOpen || this.isLoading || this.remoteUrlRightClickPending) return;
-
-                    this.remoteUrlRightClickPending = true;
-                    try {
-                        if (navigator.permissions && typeof navigator.permissions.query === 'function') {
-                            const permission = await navigator.permissions.query({ name: 'clipboard-read' });
-                            if (permission.state === 'denied') {
-                                this.showNotification('剪贴板权限已被阻止：请在地址栏网站设置中将"剪贴板"改为允许后重试', true);
-                                return;
-                            }
-                        }
-
-                        const pastedText = await navigator.clipboard.readText();
-                        if (this.cropDialogOpen || this.isLoading) return;
-
-                        const url = (pastedText || '').trim();
-                        if (!url) {
-                            this.showNotification('剪贴板为空，请先复制视频链接', true);
-                            return;
-                        }
-
-                        this.loadRemoteVideoFromClipboard(url);
-                        // 与回车加载一致释放输入框焦点，保证方向键翻页与全局 Ctrl+V 可用
-                        input.blur();
-                    } catch (error) {
-                        console.error('右键读取剪贴板失败:', error);
-                        if (error && error.name === 'NotAllowedError') {
-                            this.showNotification('读取剪贴板被拒绝：请在地址栏网站设置中将"剪贴板"改为允许后重试', true);
-                        } else {
-                            this.showNotification('读取剪贴板失败，请检查浏览器剪贴板权限', true);
-                        }
-                    } finally {
-                        this.remoteUrlRightClickPending = false;
-                    }
-                });
             }
 
             // 初始化窗口大小改变监听
@@ -4725,16 +4702,31 @@
             input.focus();
         }
 
-        // 粘贴远程URL时，如果输入框已有内容，则用剪贴板内容整体替换
+        // 粘贴远程URL时，如果输入框已有内容，则用剪贴板内容整体替换；
+        // 只有原生右键菜单的“粘贴/粘贴纯文本”才直接复用完整加载流程
         function replaceRemoteUrlOnPaste(event) {
             const input = event.target;
-            if (!input.value) return;
+            const isNativeMenuPaste = app.remoteUrlNativePastePending && !event.__fromKeyboardPaste;
+            app.remoteUrlNativePastePending = false;
 
             const clipboardData = event.clipboardData || window.clipboardData;
             if (!clipboardData) return;
 
             const pastedText = clipboardData.getData('text/plain') || clipboardData.getData('text');
-            if (!pastedText) return;
+
+            // 其他键盘粘贴保持只修改内容；原生菜单粘贴则直接加载
+            if (isNativeMenuPaste && !app.isLoading && !app.cropDialogOpen) {
+                const url = (pastedText || '').trim();
+                if (url) {
+                    event.preventDefault();
+                    app.loadRemoteVideoFromClipboard(url);
+                    // 与回车加载一致释放输入框焦点，保证方向键翻页与全局 Ctrl+V 可用
+                    input.blur();
+                    return;
+                }
+            }
+
+            if (!input.value || !pastedText) return;
 
             event.preventDefault();
             input.value = pastedText;
