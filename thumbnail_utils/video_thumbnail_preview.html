@@ -2172,6 +2172,17 @@
                 this.loadVideoDebounced();
             }
 
+            decodeUrlForDisplay(value) {
+                // 每次只解码一个 UTF-8 字符（首字节和最多 3 个续字节），保留残缺的编码。
+                return value.replace(/%[0-9a-f]{2}(?:%[89ab][0-9a-f]){0,3}/gi, encoded => {
+                    try {
+                        return decodeURIComponent(encoded);
+                    } catch {
+                        return encoded;
+                    }
+                });
+            }
+
             updateVideoInfo() {
                 const video = this.originalVideo;
                 const duration = this.formatTime(video.duration);
@@ -2179,19 +2190,18 @@
 
                 const nameEl = document.getElementById('videoName');
                 if (this.currentVideoUrl) {
-                    // 提取文件名：取路径末尾，剔除参数
+                    // 先取路径末段再解码，避免把文件名中的 %2F 当作路径分隔符。
+                    let filename;
                     try {
-                        const urlObj = new URL(this.currentVideoUrl);
-                        const pathname = urlObj.pathname;
-                        const filename = pathname.split('/').pop() || '未知视频';
-                        nameEl.textContent = `远程视频: ${filename}`;
-
-                        // 设置悬停气泡逻辑
-                        nameEl.style.cursor = 'help';
-                        this.initComicBubbleEvents(nameEl, this.currentVideoUrl);
-                    } catch (e) {
-                        nameEl.textContent = `远程视频: ${this.currentVideoUrl}`;
+                        const { pathname } = new URL(this.currentVideoUrl);
+                        filename = pathname.split('/').pop() || '未知视频';
+                    } catch {
+                        filename = this.currentVideoUrl;
                     }
+
+                    nameEl.textContent = `远程视频: ${this.decodeUrlForDisplay(filename)}`;
+                    nameEl.style.cursor = 'help';
+                    this.initComicBubbleEvents(nameEl, this.decodeUrlForDisplay(this.currentVideoUrl));
                 } else if (this.currentVideo) {
                     nameEl.textContent = this.currentVideo.name;
                     nameEl.style.cursor = 'default';
