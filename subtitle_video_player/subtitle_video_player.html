@@ -718,6 +718,10 @@
             display: none;
         }
 
+        #speaker-container {
+            --svp-speaker-playhead-end-inset: 1px;
+        }
+
         .progress-bar,
         .progress-bar-temp,
         .progress-bar-shade {
@@ -972,6 +976,104 @@
             color: #8B5A2B;
             font-size: 12px;
             margin-right: 5px;
+        }
+
+        #container.player-dark {
+            background-color: #1E1E1E;
+            color-scheme: dark;
+            --svp-playback-normal: #8EA3E8;
+            --svp-playback-fast: #C94AFF;
+            --svp-status-error: #FF6B6B;
+            --svp-status-focus: #00D26A;
+            --svp-file-drop-background: #6B4D0B;
+            --svp-mini-backward: #009900;
+            --svp-speaker-playhead: #FFFFFF;
+            --svp-speaker-playhead-outline: #000000;
+        }
+
+        /* 控制行下方的剩余网格区域使用容器暗底，视频区仍保留原白底。 */
+        #container.player-dark #video-player {
+            background-color: #FFFFFF;
+            color-scheme: light;
+        }
+
+        #container.player-dark #options-pane {
+            background-color: #1E1E1E;
+            color: #E6E6E6;
+            color-scheme: dark;
+        }
+
+        #container.player-dark #subtitles {
+            background-color: #1E1E1E;
+            border-bottom-color: #3A3A3A;
+            color-scheme: dark;
+        }
+
+        #container.player-dark #divider,
+        #container.player-dark #horizontal-divider {
+            background-color: #1E1E1E;
+        }
+
+        /* 弹层保持亮色，仅阻断父级配色方案的继承。 */
+        #container.player-dark #fastForwardLimitPopover,
+        #container.player-dark #dufsUrlHistoryList {
+            color-scheme: light;
+        }
+
+        #container.player-dark #videoFileName,
+        #container.player-dark #videoPlaybackRateControl {
+            color: #8EA3E8;
+        }
+
+        #container.player-dark #videoDurationInfo {
+            color: #C4A7D7;
+        }
+
+        #container.player-dark #videoPlaybackRateControl:hover,
+        #container.player-dark #videoPlaybackRateControl[aria-expanded="true"] {
+            color: #B3C2FF;
+            --svp-playback-normal: #B3C2FF;
+        }
+
+        #container.player-dark #fastForwardLimitMarker,
+        #container.player-dark #subtitleSyncStatus {
+            color: #E7844B;
+        }
+
+        #container.player-dark #progress-container {
+            border-color: #767676;
+        }
+
+        #container.player-dark #progress-container .progress-bar,
+        #container.player-dark #progress-container .progress-bar-shade {
+            background-color: #E6E6E6;
+        }
+
+        #container.player-dark #subtitles .subtitle {
+            border-bottom-color: #3A3A3A;
+        }
+
+        #container.player-dark #subtitles .subtitle:nth-child(even) {
+            color: #E7844B;
+        }
+
+        #container.player-dark #subtitles .subtitle:nth-child(odd) {
+            color: #16A6CF;
+        }
+
+        #container.player-dark #subtitles .subtitle[data-sup-state="pending"] {
+            color: #9AA3B2;
+        }
+
+        #container.player-dark #subtitles .subtitle:hover {
+            color: #C87FE6;
+            border-right-color: #555555;
+        }
+
+        #container.player-dark #subtitles .subtitle.highlight {
+            border-right-color: #FF0000;
+            background-color: #2A2A2A;
+            background-image: linear-gradient(#2A2A2A, #2A2A2A);
         }
 
         #toastContainer {
@@ -3029,7 +3131,7 @@
                         </div>
                     </div>
                 </div>
-                <span id='videoFocusStatus' class="inline-block-element">❌<span style="color: red;">失焦</span></span>
+                <span id='videoFocusStatus' class="inline-block-element">❌<span style="color: var(--svp-status-error, red);">失焦</span></span>
                 <span id='videoCanPlayStatus'>🔴</span>
                 <div class="inline-block-element">
                     <label for="skipBlanks">跳过空白</label>
@@ -3074,6 +3176,13 @@
                     <input type="radio" name="layoutOrientation" id="layoutOrientationLandscape" value="landscape" />
                     <label for="layoutOrientationPortrait">竖屏</label>
                     <input type="radio" name="layoutOrientation" id="layoutOrientationPortrait" value="portrait" />
+                </div>
+                <div class="inline-options-container">
+                    <span>配色模式:</span>
+                    <label for="playerColorModeLight">亮色</label>
+                    <input type="radio" name="playerColorMode" id="playerColorModeLight" value="light" checked />
+                    <label for="playerColorModeDark">黑暗</label>
+                    <input type="radio" name="playerColorMode" id="playerColorModeDark" value="dark" />
                 </div>
                 <div class="inline-block-element">
                     <label for="toggleLayout">反转布局</label>
@@ -3740,6 +3849,7 @@
         var isResizingVertically = false;
 
         var layoutOrientation = 'landscape';
+        var playerColorMode = 'light';
 
         function inferInitialLayoutOrientation() {
             return window.innerHeight > window.innerWidth * 1.05 ? 'portrait' : 'landscape';
@@ -3747,6 +3857,13 @@
 
         function getLayoutContainer() {
             return $('#container');
+        }
+
+        function setPlayerColorMode(mode) {
+            playerColorMode = mode === 'dark' ? 'dark' : 'light';
+            getLayoutContainer().toggleClass('player-dark', playerColorMode === 'dark');
+            $('#playerColorModeLight').prop('checked', playerColorMode === 'light');
+            $('#playerColorModeDark').prop('checked', playerColorMode === 'dark');
         }
 
         function getVideoSideOffset() {
@@ -3798,9 +3915,14 @@
             var container = getLayoutContainer();
 
             setLayoutOrientation(inferInitialLayoutOrientation());
+            setPlayerColorMode('light');
 
             $('input[name="layoutOrientation"]').change(function () {
                 setLayoutOrientation(this.value);
+            });
+
+            $('input[name="playerColorMode"]').change(function () {
+                setPlayerColorMode(this.value);
             });
 
             $('#toggleLayout').change(function () {
@@ -4332,6 +4454,11 @@
                     var subtitleDiv = document.querySelector('.subtitle[data-index="' + update.index + '"]');
                     if (subtitleDiv) {
                         subtitleDiv.textContent = update.text;
+                        if (update.state) {
+                            subtitleDiv.dataset.supState = update.state;
+                        } else {
+                            subtitleDiv.removeAttribute('data-sup-state');
+                        }
                     }
                 }
             }
@@ -4609,6 +4736,7 @@
                                 start: c.start,
                                 end: c.end,
                                 text: c.text,
+                                __ocrResolved: true,
                             }));
                             const subtitleList = await loadSupSubtitlesImpl(supItems);
                             if (subtitleList) {
@@ -4852,7 +4980,7 @@
                                         persistCacheEntry(false);
                                         if (subtitles === subtitleList) {
                                             subtitleList[index].text = subtitleItem.text;
-                                            pendingDomUpdates.push({ index: index, text: subtitleItem.listText });
+                                            pendingDomUpdates.push({ index: index, text: subtitleItem.listText, state: isRecognized ? '' : 'failed' });
                                             scheduleDomFlush(false);
                                         }
 
@@ -4909,6 +5037,9 @@
                         subtitleList.push({ start: item.start, end: item.end, text: item.text });
                         var subtitleDiv = document.createElement('div');
                         subtitleDiv.className = 'subtitle';
+                        if (item.__ocrResolved !== true) {
+                            subtitleDiv.dataset.supState = 'pending';
+                        }
                         subtitleDiv.setAttribute('data-index', String(j));
                         subtitleDiv.textContent = item.listText || item.text || '';
                         fragment.appendChild(subtitleDiv);
@@ -5158,13 +5289,16 @@
                 progressLine.style.top = '0';
                 progressLine.style.bottom = '0';
                 progressLine.style.width = '1px';
-                progressLine.style.background = '#000000';  // Color of the progress line
+                progressLine.style.background = 'var(--svp-speaker-playhead, #000000)';
+                progressLine.style.outline = '1px solid var(--svp-speaker-playhead-outline, transparent)';
                 container.appendChild(progressLine);
 
                 // Update the position of the progress line based on the video's current time
                 timelineTimeUpdateHandler = function () {
                     const progressPercentage = (video.currentTime / videoDuration) * 100;
-                    progressLine.style.left = progressPercentage + '%';
+                    progressLine.style.left = progressPercentage >= 100
+                        ? 'calc(100% - var(--svp-speaker-playhead-end-inset, 0px))'
+                        : progressPercentage + '%';
                 };
                 video.addEventListener('timeupdate', timelineTimeUpdateHandler);
                 timelineTimeUpdateHandler();
@@ -5312,7 +5446,7 @@
                 let dropZone = document.getElementById('videoFile');
                 dropZone.addEventListener('dragover', function (e) {
                     e.preventDefault();
-                    dropZone.style.backgroundColor = '#F7C137';
+                    dropZone.style.backgroundColor = 'var(--svp-file-drop-background, #F7C137)';
                 });
                 dropZone.addEventListener('dragleave', function (e) {
                     e.preventDefault();
@@ -5445,7 +5579,7 @@
                 } else if (lastProgressBarWidth - currentProgressBarWidth > 20) {
                     progressBarTemp.style.display = 'block';
                     progressBarTemp.style.width = lastProgressBarWidth + 'px';
-                    progressBarTemp.style.backgroundColor = 'greenyellow';
+                    progressBarTemp.style.backgroundColor = 'var(--svp-mini-backward, greenyellow)';
                     progressBarTemp.style.zIndex = 1;
                     delayHideProgressBarTemp()
                 }
@@ -5551,7 +5685,7 @@
                 playerState.skipCalibrationBySubClick = false;
 
                 $('#ff-sign').addClass('hide-element');
-                updateVideoPlaybackRateColor('#3F51B5');
+                updateVideoPlaybackRateColor('var(--svp-playback-normal, #3F51B5)');
             }
 
             function updatePlayerState() {
@@ -5592,7 +5726,7 @@
                                         $('#ff-sign').removeClass('hide-element');
 
                                         // 更新播放速率显示颜色为红紫色（快进状态）
-                                        updateVideoPlaybackRateColor('#C94AFF');
+                                        updateVideoPlaybackRateColor('var(--svp-playback-fast, #C94AFF)');
 
                                         // Start the high-frequency check loop
                                         requestAnimationFrame(fastForwardCheckLoop);
@@ -5634,7 +5768,7 @@
                     video.playbackRate = playerState.originalSpeed;
                     $('#ff-sign').addClass('hide-element');
                     // 恢复播放速率显示颜色为蓝色（正常状态）
-                    updateVideoPlaybackRateColor('#3F51B5');
+                    updateVideoPlaybackRateColor('var(--svp-playback-normal, #3F51B5)');
                     if (playerState.needCalibration && !playerState.skipCalibrationBySubClick) {
                         video.currentTime = playerState.targetTime;
                     }
@@ -7436,13 +7570,13 @@
             (function () {
                 let statusIcon = document.getElementById('videoFocusStatus');
                 focusVideoElement.onblur = function () {
-                    statusIcon.innerHTML = '❌<span style="color: red;">失焦</span>';
+                    statusIcon.innerHTML = '❌<span style="color: var(--svp-status-error, red);">失焦</span>';
                     scheduleVideoFocusReturn();
                 };
                 focusVideoElement.onfocus = function () {
                     clearFocusVideoTimer();
                     focusReturnPending = false;
-                    statusIcon.innerHTML = '✔️<span style="color: #00D26A;">聚焦</span>';
+                    statusIcon.innerHTML = '✔️<span style="color: var(--svp-status-focus, #00D26A);">聚焦</span>';
                 }
             })();
 
