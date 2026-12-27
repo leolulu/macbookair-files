@@ -88,6 +88,53 @@ async function finish(page) {
 }
 async function fresh(page) { await show(page); await page.locator('#aiChatNewConversation').click(); }
 async function submit(page, text) { await show(page); await page.locator('#aiChatInput').fill(text); await page.locator('#aiChatInput').press('Enter'); }
+async function settleChatLayout(page) {
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+async function resizeChatWindow(page, width, height) {
+    const chat = page.locator('#aiChatWindow');
+    const box = await chat.boundingBox();
+    async function dragHandle(selector, dx, dy) {
+        const handle = await chat.locator(selector).boundingBox();
+        const x = handle.x + handle.width / 2, y = handle.y + handle.height / 2;
+        await page.mouse.move(x, y); await page.mouse.down();
+        await page.mouse.move(x + dx, y + dy, { steps: 4 }); await page.mouse.up();
+    }
+    // Leave room to expand and let the player remember the size through its own drag handlers.
+    if (width > box.width) await dragHandle('.ai-chat-header-drag-space', 16 - box.x, 16 - box.y);
+    await dragHandle('[data-resize-direction="se"]', width - box.width, height - box.height);
+    await settleChatLayout(page);
+    const actual = await chat.boundingBox();
+    assert.deepEqual([actual.width, actual.height], [width, height], 'chat window size after layout');
+}
+function fulfillVideo(route) {
+    const file = route.request().url().endsWith('portrait.mp4') ? 'mock-portrait.mp4' : 'mock.mp4';
+    const body = fs.readFileSync(path.join(output, file));
+    const headers = { 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes' };
+    const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range || '');
+    if (!range) return route.fulfill({ headers, body });
+    const start = Number(range[1]);
+    const end = range[2] ? Math.min(Number(range[2]), body.length - 1) : body.length - 1;
+    if (start > end) return route.fulfill({ status: 416, headers: { 'Content-Range': 'bytes */' + body.length } });
+    headers['Content-Range'] = 'bytes ' + start + '-' + end + '/' + body.length;
+    return route.fulfill({ status: 206, headers, body: body.subarray(start, end + 1) });
+}
+async function dragVideoTimeline(page) {
+    const video = page.locator('.word-video-stage video');
+    await video.hover();
+    const box = await video.boundingBox();
+    const y = box.y + box.height - 19;
+    await video.evaluate(node => {
+        // Only a completed seek can satisfy the check, even if playback continues.
+        wordVideoTest.seekFraction = 0;
+        node.addEventListener('seeked', () => { wordVideoTest.seekFraction = node.currentTime / node.duration; });
+    });
+    await page.mouse.move(box.x + box.width * 0.25, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.7, y, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForFunction(() => wordVideoTest.seekFraction > 0.5, null, { timeout: 3000 });
+}
 async function heightWithinAnswerArea(page) {
     await page.waitForFunction(() => {
         const stage = document.querySelector('.word-video-stage');
@@ -125,14 +172,13 @@ async function main() {
             await page.route('https://media.example.test/**', route => {
                 mediaRequests.push(route.request().url());
                 if (route.request().url().endsWith('.svg')) return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="88"><rect width="128" height="88" fill="#5275ac"/><text x="12" y="49" fill="white" font-size="18">Word video</text></svg>' });
-                const fulfill = () => route.fulfill({ contentType: 'video/mp4', body: fs.readFileSync(path.join(output, route.request().url().endsWith('portrait.mp4') ? 'mock-portrait.mp4' : 'mock.mp4')) });
                 if (holdMedia) {
                     holdMedia = false;
-                    releaseMedia = fulfill;
+                    releaseMedia = () => fulfillVideo(route);
                     mediaArrived();
                     return;
                 }
-                return fulfill();
+                return fulfillVideo(route);
             });
             await page.route(/https?:\/\//, route => route.request().url().startsWith(base) || route.request().url().startsWith('https://media.example.test/') ? route.fallback() : route.abort());
             await page.goto(base + '/' + file);
@@ -159,7 +205,7 @@ async function main() {
             checks.push('main AI finishes and starts the next question while an isolated candidate request is pending; late attachment stays on its own card');
             checks.push('candidate uses captured provider/model, a separate id, preserve:false and only the selected word/sentence; video is not prefetched');
 
-            await page.locator('#aiChatWindow').evaluate(node => { node.style.width = '1100px'; node.style.height = '850px'; node.style.left = '16px'; node.style.top = '16px'; node.style.bottom = 'auto'; });
+            await resizeChatWindow(page, 1100, 850);
             await page.evaluate(() => {
                 document.querySelectorAll('.ai-chat-msg-ai').forEach(message => {
                     const paragraph = document.createElement('p'); paragraph.textContent = '用于复现历史回答中间展开视频的完整讲解。'.repeat(180); message.appendChild(paragraph);
@@ -179,13 +225,13 @@ async function main() {
             });
             await releaseMedia();
             await page.waitForFunction(() => document.querySelector('.word-video-stage video').videoWidth === 320);
-            await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+            await settleChatLayout(page);
             assert.ok(Math.abs(await page.locator('#aiChatMessages').evaluate(box => box.scrollTop) - manualScroll) <= 1);
             await page.locator('.word-video-header').click();
             await page.locator('.word-video-header').click();
             await videoFullyVisible(page);
             await heightWithinAnswerArea(page);
-            await page.locator('#aiChatWindow').evaluate(node => { node.style.width = '420px'; node.style.height = '520px'; });
+            await resizeChatWindow(page, 420, 520);
             checks.push('opening an older card reveals the whole player; delayed metadata respects manual scrolling; reopening keeps the whole player visible');
 
             await fresh(page); await lookup(page, 'features');
@@ -197,21 +243,19 @@ async function main() {
             await heightWithinAnswerArea(page);
             assert.equal(await page.locator('.word-video-stage video').getAttribute('crossorigin'), null);
             assert.equal(await page.evaluate(() => wordVideoTest.mainPlaying), false);
-            await page.evaluate(() => {
+            const hiddenControls = await page.evaluate(() => {
                 Object.defineProperty(document.querySelector('#video'), 'readyState', { value: 4, configurable: true });
                 document.querySelector('#hideControl').checked = true;
                 window.jQuery('#video').trigger('mouseleave');
+                return Array.from(document.head.querySelectorAll('style'))
+                    .flatMap(style => Array.from(style.sheet.cssRules))
+                    .filter(rule => rule instanceof CSSStyleRule && rule.style.display === 'none')
+                    .flatMap(rule => rule.selectorText.split(/,\s*/))
+                    .filter(selector => selector.includes('::-webkit-media-controls-'));
             });
-            const panelStyles = await page.evaluate(() => Array.from(document.head.querySelectorAll('style')).map(node => node.textContent).find(text => text.includes('media-controls-panel')));
-            assert.match(panelStyles, /#video::-webkit-media-controls-panel/);
-            assert.doesNotMatch(panelStyles, /(?:^|\n)\s*video::/);
-            await page.locator('.word-video-stage video').hover();
-            const seekBox = await page.locator('.word-video-stage video').boundingBox();
-            await page.mouse.move(seekBox.x + seekBox.width * 0.25, seekBox.y + seekBox.height - 19);
-            await page.mouse.down();
-            await page.mouse.move(seekBox.x + seekBox.width * 0.7, seekBox.y + seekBox.height - 19, { steps: 8 });
-            await page.mouse.up();
-            await page.waitForFunction(() => document.querySelector('.word-video-stage video').currentTime > 10);
+            assert.ok(hiddenControls.includes('#video::-webkit-media-controls-panel'), 'main video controls are hidden');
+            for (const selector of hiddenControls) assert.match(selector, /^#video::/);
+            await dragVideoTimeline(page);
             await page.evaluate(() => { wordVideoTest.videoNode = document.querySelector('.word-video-stage video'); wordVideoTest.chats.at(-1).delta('\n流式追加文字。'); });
             await page.waitForFunction(() => document.querySelector('.ai-chat-msg-ai').textContent.includes('流式追加文字'));
             assert.equal(await page.evaluate(() => document.querySelector('.word-video-stage video') === wordVideoTest.videoNode), true);
@@ -233,8 +277,8 @@ async function main() {
             assert.equal(await page.locator('.word-video-group').evaluate(node => node.scrollWidth <= node.clientWidth + 1), true);
             await page.locator('#aiChatWindow').screenshot({ path: path.join(output, file + '-mobile.png') });
             await page.setViewportSize({ width: 1280, height: 1000 });
-            await page.locator('#aiChatWindow').evaluate(node => { node.style.width = '1100px'; node.style.height = '850px'; node.style.left = '16px'; node.style.top = '16px'; node.style.bottom = 'auto'; });
-            await page.waitForFunction(() => document.querySelector('#aiChatWindow').clientWidth >= 1000);
+            await settleChatLayout(page);
+            await resizeChatWindow(page, 1100, 850);
             await heightWithinAnswerArea(page);
             await page.locator('.word-video-stage video').hover();
             await page.locator('.word-video-stage').scrollIntoViewIfNeeded();
@@ -249,17 +293,11 @@ async function main() {
             await heightWithinAnswerArea(page);
             const portrait = await page.locator('.word-video-stage').boundingBox();
             assert.ok(portrait.width / portrait.height < 0.57);
-            await page.locator('.word-video-stage video').hover();
-            const portraitSeek = await page.locator('.word-video-stage video').boundingBox();
-            await page.mouse.move(portraitSeek.x + portraitSeek.width * 0.25, portraitSeek.y + portraitSeek.height - 19);
-            await page.mouse.down();
-            await page.mouse.move(portraitSeek.x + portraitSeek.width * 0.7, portraitSeek.y + portraitSeek.height - 19, { steps: 8 });
-            await page.mouse.up();
-            await page.waitForFunction(() => document.querySelector('.word-video-stage video').currentTime > 10);
+            await dragVideoTimeline(page);
             await finish(page);
             await page.locator('.word-video-stage video').hover();
             await page.locator('#aiChatWindow').screenshot({ path: path.join(output, file + '-wide-portrait.png') });
-            await page.locator('#aiChatWindow').evaluate(node => { node.style.width = '420px'; node.style.height = '520px'; });
+            await resizeChatWindow(page, 420, 520);
             await page.waitForFunction(() => document.querySelector('.word-video-stage').clientHeight < 400);
             await heightWithinAnswerArea(page);
             checks.push('video height stays within two thirds of the visible answer area on desktop, mobile, landscape, portrait and window resize');

@@ -662,18 +662,22 @@ async function checkCaption(page, file, remote) {
             document.body.appendChild(image);
             const before = plain.getContext('2d').getImageData(0, 0, plain.width, plain.height).data;
             const after = colored.getContext('2d').getImageData(0, 0, colored.width, colored.height).data;
-            let orange = 0, white = 0, changedRed = 0;
-            for (let i = frame.height * colored.width * 4; i < after.length; i += 4) {
+            const captionStart = frame.height * colored.width * 4;
+            const backgroundRed = before[captionStart];
+            let orange = 0, white = 0, redMismatches = 0;
+            for (let i = captionStart; i < after.length; i += 4) {
                 if (after[i] === 255 && after[i + 1] === 173 && after[i + 2] === 51) orange++;
                 if (after[i] === 255 && after[i + 1] === 255 && after[i + 2] === 255) white++;
-                // White and #FFAD33 share red=255: identical red pixels prove the glyph mask is unchanged.
-                if (before[i] !== after[i]) changedRed++;
+                // White and #FFAD33 share red=255. Solid and gradient fills can round
+                // one level apart on antialiased edges.
+                const edge = before[i] > backgroundRed && before[i] < 255;
+                if (Math.abs(before[i] - after[i]) > (edge ? 1 : 0)) redMismatches++;
             }
-            return { orange, white, changedRed, sameSize: plain.width === colored.width && plain.height === colored.height };
+            return { orange, white, redMismatches, sameSize: plain.width === colored.width && plain.height === colored.height };
         });
         assert.ok(captionRendering.orange > 20, 'the caption uses exactly #FFAD33 before JPEG encoding');
         assert.ok(captionRendering.white > 20, 'surrounding text stays white');
-        assert.equal(captionRendering.changedRed, 0, 'color does not change glyph shape, antialiasing or background');
+        assert.equal(captionRendering.redMismatches, 0, 'only antialiased edges may differ by one red level');
         assert.equal(captionRendering.sameSize, true, 'color does not change layout');
         fs.mkdirSync(path.join(root, 'test-results/eudic-frame'), { recursive: true });
         await page.locator('#caption-render-fixture').screenshot({ path: path.join(root, 'test-results/eudic-frame', file + '-caption.png') });
