@@ -621,3 +621,154 @@ test('validateAuthorization never needs to expose the key in an error', async ()
             && !error.message.includes('super-secret')
     );
 });
+
+function eudicEnvelope(savedNote, imageList) {
+    // Matches the real OpenAPI GET /note shape: <!--meta files {..., "comment": savedNote} -->savedNote
+    const metadata = {
+        comment: savedNote || '',
+        font_style: 'normal',
+        has_comment: Boolean(savedNote),
+        image_list: imageList || [],
+        public_status: 0,
+        text: '',
+        voice_list: []
+    };
+    return '<!--meta files ' + JSON.stringify(metadata) + ' -->' + (savedNote || '');
+}
+
+test('noteContentForMatch handles nested meta.comment containing braces and }-->', () => {
+    const audioB64 = Buffer.from('fake-audio').toString('base64');
+    const body = '**来源：**《Demo &amp; Co》\n> 第一句\n<p><audio controls src="data:audio/webm;base64,' + audioB64 + '"></audio></p>';
+    const raw = eudicEnvelope(body);
+    const parsed = eudic.noteContentForMatch(raw);
+    assert.equal(parsed.text, '**来源：**《Demo &amp; Co》\n> 第一句');
+    assert.equal(parsed.imageCount, 0);
+    assert.deepEqual(parsed.audioSources, [audioB64]);
+
+    // Plain note text without media must not be unescaped, while body meta stripping stays clean.
+    const plain = eudic.noteContentForMatch(eudicEnvelope('plain &amp; text with }--> inside "quotes"'));
+    assert.equal(plain.text, 'plain &amp; text with }--> inside "quotes"');
+});
+
+test('stripInlineAudios via noteContentForMatch removes only inline data:audio tags and their paragraph wrapper', () => {
+    const b64 = Buffer.from('payload-bytes').toString('base64');
+    const note = 'Line A\n'
+        + '<p><audio controls src="data:audio/webm;base64,' + b64 + '"></audio></p>\n'
+        + 'Line B\n'
+        + '<audio src="data:audio/webm;base64,' + b64 + '" />\n'
+        + '<audio controls src="https://example.com/ext.mp3"></audio>\n'
+        + 'Line C';
+    const parsed = eudic.noteContentForMatch(note);
+    assert.equal(parsed.text, 'Line A\nLine B\n<audio controls src="https://example.com/ext.mp3"></audio>\nLine C');
+    assert.deepEqual(parsed.audioSources, [b64, b64]);
+    assert.ok(!parsed.text.includes('</p>') && !parsed.text.includes('</audio></p>'));
+});
+
+test('buildMediaNote supports audio-only, image+audio and text-only notes without double unescaping', async () => {
+    const dataUrl = 'data:audio/webm;base64,' + Buffer.from('webm-audio').toString('base64');
+    const textOnly = await eudic.buildMediaNote('raw & <tag>', null, null);
+    assert.equal(textOnly, 'raw & <tag>');
+
+    const audioOnly = await eudic.buildMediaNote('**来源：**《A &amp; B》\n> x < y &amp; z', null, dataUrl);
+    assert.equal(
+        audioOnly,
+        '**来源：**《A &amp;amp; B》\n> x &lt; y &amp;amp; z\n<p><audio controls src="' + dataUrl + '"></audio></p>'
+    );
+
+    const image = new Blob(['img-bytes'], { type: 'image/jpeg' });
+    const mixed = await eudic.buildMediaNote('context & text', image, dataUrl);
+    const lines = mixed.split('\n');
+    assert.equal(lines[0], 'context &amp; text');
+    assert.match(lines[1], /^<img src="data:image\/jpeg;base64,/);
+    assert.equal(lines[2], '<p><audio controls src="' + dataUrl + '"></audio></p>');
+});
+
+test('submitWord with inline audio matches against the real Eudic meta envelope and confirms audio bytes', async () => {
+    const remote = mockStudylist();
+    const fetchImpl = async (url, request) => {
+        const res = await remote.fetch(url, request);
+        if (request.method === 'GET' && url.includes('/note?') && remote.note !== null) {
+            return jsonResponse(200, { data: { note: eudicEnvelope(remote.note, remote.imageList || []) } });
+        }
+        return res;
+    };
+    const audio = 'data:audio/webm;base64,' + Buffer.from('recorded-webm-bytes').toString('base64');
+    const result = await eudic.submitWord({
+        authorization: 'NIS test', word: 'serendipity', note: '**来源：**《Demo》\n> Happy **serendipity** day.',
+        getImage: () => new Blob(['frame'], { type: 'image/jpeg' }),
+        getAudio: () => audio,
+        fetchImpl
+    });
+    assert.equal(result.status, 'created');
+    assert.deepEqual(remote.requests, ['GET word', 'POST note', 'GET note', 'POST word', 'GET word']);
+    assert.ok(remote.note.includes('<audio controls src="' + audio + '"></audio>'));
+
+    // Audio readback failure blocks adding the word instead of silently syncing a partial context.
+    const lossy = mockStudylist();
+    lossy.ignored = ['note'];
+    await assert.rejects(eudic.submitWord({
+        authorization: 'NIS test', word: 'ephemeral', note: 'context', getAudio: () => audio, fetchImpl: lossy.fetch
+    }), error => error.code === 'unconfirmed' && error.noteSaved === false);
+    assert.equal(lossy.word, null);
+});
+
+test('submitWord audio matches base64 despite whitespace inserted in src', async () => {
+    const remote = mockStudylist();
+    const audio = 'data:audio/webm;base64,' + Buffer.from('webm-opus-audio-data').toString('base64');
+    const fetchImpl = async (url, request) => {
+        const res = await remote.fetch(url, request);
+        if (request.method === 'GET' && url.includes('/note?') && remote.note !== null) {
+            return jsonResponse(200, { data: { note: eudicEnvelope(remote.note.replace('base64,', 'base64,\n  ')) } });
+        }
+        return res;
+    };
+    const result = await eudic.submitWord({
+        authorization: 'NIS test', word: 'resilient', note: 'ctx', getAudio: () => audio, fetchImpl
+    });
+    assert.equal(result.status, 'created');
+    assert.deepEqual(remote.writes.map(write => write.field), ['note', 'word']);
+});
+
+test('cancelled audio during submitWord getAudio downgrades to note without audio tag', async () => {
+    const remote = mockStudylist();
+    const result = await eudic.submitWord({
+        authorization: 'NIS test', word: 'flexible', note: 'ctx & line', getAudio: async () => null, fetchImpl: remote.fetch
+    });
+    assert.equal(result.status, 'created');
+    assert.equal(remote.note, 'ctx & line');
+});
+
+test('HTTP 403 maps to rate_limited without marking credentials invalid or retrying writes', async () => {
+    let calls = 0;
+    await assert.rejects(eudic.submitWord({
+        authorization: 'NIS test', word: 'limited', note: 'ctx',
+        fetchImpl: async () => { calls += 1; return jsonResponse(403, { message: 'rate limit exceeded' }); }
+    }), error => error.code === 'rate_limited' && error.status === 403);
+    assert.equal(calls, 1, 'rate limited writes must not be retried immediately');
+
+    await assert.rejects(
+        eudic.validateAuthorization('NIS bad', async () => jsonResponse(401, null)),
+        error => error.code === 'authorization_failed'
+    );
+});
+
+test('requestJson timeout scales up for large inline audio bodies and stays bounded', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let abortedAt = null;
+    const started = Date.now();
+    const fetchImpl = (url, options) => new Promise((resolve, reject) => {
+        options.signal.addEventListener('abort', () => {
+            abortedAt = Date.now();
+            reject(new Error('aborted'));
+        }, { once: true });
+    });
+    // Build a ~1MB note body -> timeoutMs = 25000 + ~1049000/40 ≈ 51225ms.
+    const largeNote = 'x'.repeat(1024 * 1024);
+    const pending = eudic.saveNote('NIS test', 'bigword', largeNote, fetchImpl);
+    pending.catch(() => {});
+    t.mock.timers.tick(20001);
+    assert.equal(abortedAt, null, '1MB note must survive past the default 20s timeout');
+    t.mock.timers.tick(60000);
+    assert.notEqual(abortedAt, null, 'must abort once the scaled timeout expires');
+    void started;
+});

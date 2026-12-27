@@ -2662,6 +2662,21 @@
         .eudic-frame [role=status].is-updating { position: absolute; left: 12px; bottom: 10px; box-sizing: border-box; max-width: calc(100% - 24px); padding: 3px 7px; border: 1px solid #dbe5f1; border-radius: 6px; background: rgba(255, 255, 255, 0.94); color: #526079; font-size: 12px; line-height: 1.5; pointer-events: none; }
         .eudic-frame img { display: block; max-width: 100%; max-height: min(180px, 20vh); margin: 0 auto; }
         .eudic-frame output { color: #788193; font-size: 12px; font-variant-numeric: tabular-nums; }
+        .eudic-audio:not([hidden]) { display: flex; align-items: center; flex-wrap: wrap; column-gap: 12px; row-gap: 4px; padding: 6px 12px; }
+        .eudic-audio .eudic-audio-tools { display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+        .eudic-audio [data-audio=status] { flex: 1 1 auto; min-width: 0; color: #6c7587; font-size: 12px; line-height: 1.5; }
+        .eudic-audio [data-audio=status]:empty { display: none; }
+        .eudic-audio [data-audio=status][data-state="ready"] { color: #3c7d52; }
+        .eudic-audio [data-audio=status][data-state="playing"] { color: #3b6eb6; }
+        .eudic-audio [data-audio=status][data-state="error"] { color: #c04343; }
+        .eudic-audio[data-wave-visible="true"] [data-audio=status] { flex: 0 0 168px; width: 168px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+        .eudic-audio .eudic-audio-wave { flex: 1 1 120px; min-width: 80px; height: 28px; display: flex; align-items: center; }
+        .eudic-audio .eudic-audio-wave[hidden] { display: none; }
+        .eudic-audio .eudic-audio-wave canvas { display: block; width: 100%; height: 28px; }
+        .eudic-audio > .eudic-context-reset { margin-left: auto; }
+        @media (max-width: 639px) {
+            .eudic-audio .eudic-audio-wave { display: none !important; }
+        }
         .eudic-frame input[type=range]:not([hidden]) { display: block; width: 100%; margin: 8px 0; }
         .eudic-frame-zoom { position: fixed; inset: 0; z-index: 1300; display: flex; align-items: center; justify-content: center; box-sizing: border-box; padding: 52px 18px; background: rgba(12, 16, 24, 0.88); }
         .eudic-frame-zoom img { max-width: 100%; max-height: calc(100vh - 104px); object-fit: contain; }
@@ -3223,9 +3238,18 @@
                             <button type="button" class="eudic-frame-preview" data-frame="zoom" aria-label="放大查看将保存的图片" hidden><img alt="将随生词保存的视频画面" hidden></button>
                             <span role="status" aria-live="polite"></span>
                             <button type="button" data-frame="retry" hidden>重试截图</button>
-                            <button type="button" data-frame="text" hidden>仅添加文字</button>
+                            <button type="button" data-frame="remove" hidden>移除画面</button>
                         </fieldset>
                     </div>
+                    <fieldset id="eudicAudio" class="eudic-frame eudic-audio" hidden aria-label="生词原声音频">
+                        <span class="eudic-audio-tools">
+                            <label class="eudic-context-include"><input type="checkbox" data-audio="include" checked> 附上音频</label>
+                            <button type="button" class="eudic-context-reset" data-audio="play" disabled>试听</button>
+                        </span>
+                        <span data-audio="status" role="status" aria-live="polite"></span>
+                        <span class="eudic-audio-wave" data-audio="wave" hidden aria-hidden="true"><canvas></canvas></span>
+                        <button type="button" class="eudic-context-reset" data-audio="retry" hidden>重试音频</button>
+                    </fieldset>
                     <div class="eudic-context-section-header">
                         <div>
                             <span class="eudic-context-section-title">相邻字幕（可选）</span>
@@ -3415,6 +3439,7 @@
     <script src="assets/vendor/dompurify/purify.min.js"></script>
     <script src="js/eudic_integration.js"></script>
     <script src="js/eudic_frame.js"></script>
+    <script src="js/eudic_audio.js"></script>
     <script src="js/coca_data.js"></script>
     <script src="js/coca_rank.js"></script>
     <script src="js/cache/sup_ocr_cache.js"></script>
@@ -9848,7 +9873,8 @@
                 var subtitleSelectionPointerId = null;
                 var eudicSubmissionPending = false;
                 var eudicContextDraft = null;
-                var framePicker = window.SvpEudicFrame.createPicker(document.getElementById('eudicFrame'), submitEudicContextDraft);
+                var framePicker = window.SvpEudicFrame.createPicker(document.getElementById('eudicFrame'));
+                var audioPicker = window.SvpEudicAudio.createAudioPicker(document.getElementById('eudicAudio'));
 
                 // 上下文是否有用由用户在确认弹窗中决定；这里不根据长度、数字比例或 ASS 特征自动过滤。
                 // 原始三条字幕只作为可恢复的默认值，确认前不生成 note，也不发起欧路请求。
@@ -10017,9 +10043,16 @@
                     updateEudicContextValidation();
                 }
 
-                function setEudicContextSubmitting(submitting) {
+                function setEudicContextSubmitting(submitting, options) {
+                    options = options || {};
                     eudicSubmissionPending = submitting;
                     framePicker.setBusy(submitting);
+                    if (submitting && options.flexibleAudio) {
+                        audioPicker.setPreparing(true);
+                    } else {
+                        audioPicker.setSubmitLabelHandler(null);
+                        audioPicker.setBusy(submitting);
+                    }
                     eudicContextCloseButton.disabled = submitting;
                     eudicContextResetButton.disabled = submitting;
                     eudicContextEntryWordInput.disabled = submitting;
@@ -10058,6 +10091,7 @@
                     var frameTarget = window.SvpEudicFrame.locateFrame(info.cueData.parts, start, start + info.surfaceText.length,
                         subtitleSyncOffset, videoElement.duration);
                     framePicker.open(source, frameTarget);
+                    audioPicker.open(source, frameTarget);
                     var currentLine = normalizeEudicContextText(text);
                     var normalizedStart = text.trimStart().slice(0, info.surfaceStart).replace(/\s+/g, ' ').length;
                     var previousLine = info.startIdx > 0
@@ -10098,6 +10132,7 @@
                     }
                     eudicContextOverlay.hidden = true;
                     framePicker.close();
+                    audioPicker.close();
                     eudicContextDraft = null;
                     setEudicContextError('');
                     setFocusRegressionBlocker(FOCUS_BLOCKER_EUDIC_CONTEXT, false);
@@ -10141,7 +10176,17 @@
                     var entryWord = validation.entryValidation.word;
                     eudicContextEntryWordInput.value = entryWord;
                     var shouldClose = false;
-                    setEudicContextSubmitting(true);
+                    var includeAudio = audioPicker.includesAudio();
+                    var attachedAudio = false;
+                    setEudicContextSubmitting(true, { flexibleAudio: includeAudio });
+                    if (includeAudio) {
+                        eudicContextSubmitButton.textContent = '音频准备中…';
+                        audioPicker.setSubmitLabelHandler(function (label) {
+                            if (eudicSubmissionPending) {
+                                eudicContextSubmitButton.textContent = label || '添加中…';
+                            }
+                        });
+                    }
                     try {
                         var includeImage = framePicker.includesImage();
                         var result = await window.SvpEudic.submitWord({
@@ -10149,13 +10194,27 @@
                             word: entryWord,
                             note: note,
                             getImage: includeImage ? framePicker.imageForSubmit : null,
+                            getAudio: includeAudio ? async function () {
+                                try {
+                                    var audioDataUrl = await audioPicker.audioForSubmit();
+                                    attachedAudio = Boolean(audioDataUrl);
+                                    return audioDataUrl;
+                                } finally {
+                                    audioPicker.setSubmitLabelHandler(null);
+                                    if (eudicSubmissionPending) {
+                                        audioPicker.setBusy(true);
+                                        eudicContextSubmitButton.textContent = '添加中…';
+                                    }
+                                }
+                            } : null,
                             attemptState: eudicContextDraft.publishAttempt
                         });
                         shouldClose = true;
                         if (result.status === 'duplicate') {
                             showFloatingToast('欧路中已存在「' + result.word + '」，本次未添加', 'info', 2800);
                         } else {
-                            showFloatingToast('已将「' + result.word + '」和' + (includeImage ? '图文语境' : '字幕语境') + '加入欧路，等待同步到滴答', 'success', 3200);
+                            var contextLabel = (includeImage ? '图文语境' : '字幕语境') + (attachedAudio ? '和原声音频' : '');
+                            showFloatingToast('已将「' + result.word + '」和' + contextLabel + '加入欧路，等待同步到滴答', 'success', 3200);
                         }
                     } catch (error) {
                         if (error && error.noteSaved) {
