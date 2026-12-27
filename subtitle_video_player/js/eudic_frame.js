@@ -187,17 +187,25 @@
         return canvas;
     }
 
-    function waitForVideo(video, events, ready, signal) {
+    function waitForVideo(video, signal, time, firstFrame) {
+        var metadataOnly = time === undefined;
+        var events = metadataOnly ? ['loadedmetadata'] : ['seeked', 'loadeddata', 'canplay'];
         return new Promise(function (resolve, reject) {
+            var frameId = null;
             function finish(error) {
                 clearTimeout(timer);
+                if (frameId !== null) video.cancelVideoFrameCallback(frameId);
                 events.forEach(function (name) { video.removeEventListener(name, check); });
                 video.removeEventListener('error', failed);
                 signal.removeEventListener('abort', aborted);
                 if (error) reject(error);
                 else resolve();
             }
-            function check() { if (ready()) finish(); }
+            function check() {
+                if (metadataOnly) {
+                    if (video.readyState >= 1) finish();
+                } else if (frameId === null && !video.seeking && video.readyState >= 2 && Math.abs(video.currentTime - time) < 0.1) finish();
+            }
             function failed() { finish(new Error('无法读取视频画面，请检查视频来源或重试')); }
             function aborted() { finish(new DOMException('取帧已取消', 'AbortError')); }
             var timer = setTimeout(function () { finish(new Error('取帧超时，请重试')); }, 18000);
@@ -206,18 +214,26 @@
             signal.addEventListener('abort', aborted, { once: true });
             if (signal.aborted) aborted();
             else if (video.error) failed();
-            else check();
+            else {
+                // A new reader may report seeked before its first frame is drawable.
+                // Register before seeking: the paused video may only present one frame.
+                if (firstFrame && video.requestVideoFrameCallback) {
+                    frameId = video.requestVideoFrameCallback(function () {
+                        frameId = null;
+                        check();
+                    });
+                }
+                if (!metadataOnly) video.currentTime = time;
+                check();
+            }
         });
     }
 
-    async function capture(video, time, signal) {
-        await waitForVideo(video, ['loadedmetadata'], function () { return video.readyState >= 1; }, signal);
+    async function capture(video, time, signal, firstFrame) {
+        await waitForVideo(video, signal);
         if (signal.aborted) throw new DOMException('取帧已取消', 'AbortError');
         if (!Number.isFinite(time) || time < 0 || time >= video.duration) throw new Error('该字幕时间超出视频范围');
-        video.currentTime = time;
-        await waitForVideo(video, ['seeked', 'loadeddata', 'canplay'], function () {
-            return !video.seeking && video.readyState >= 2 && Math.abs(video.currentTime - time) < 0.1;
-        }, signal);
+        await waitForVideo(video, signal, time, firstFrame);
         if (signal.aborted) throw new DOMException('取帧已取消', 'AbortError');
         var canvas = document.createElement('canvas');
         var scale = Math.min(1, MAX_FRAME_SIZE / Math.max(video.videoWidth, video.videoHeight));
@@ -449,7 +465,8 @@
             framePending = (async function () {
                 try {
                     if (!target) throw new Error('无法确定所选字幕在视频中的时间');
-                    if (!video || video.error) {
+                    var firstFrame = !video || Boolean(video.error);
+                    if (firstFrame) {
                         if (video) { video.removeAttribute('src'); video.load(); }
                         video = document.createElement('video');
                         video.muted = true;
@@ -458,7 +475,7 @@
                         video.crossOrigin = 'anonymous';
                         video.src = source;
                     }
-                    var nextFrame = await capture(video, time, request.signal);
+                    var nextFrame = await capture(video, time, request.signal, firstFrame);
                     if (request.signal.aborted) return null;
                     frame = nextFrame;
                     frameTime = time;
