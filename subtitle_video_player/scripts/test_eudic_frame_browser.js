@@ -9,6 +9,7 @@ fs.mkdirSync(temp, { recursive: true });
 process.env.TEMP = process.env.TMP = process.env.TMPDIR = temp;
 const { chromium } = require(process.env.SVP_PLAYWRIGHT || 'playwright');
 const movie = path.join(root, 'test/fixtures/eudic-frame.webm');
+const stubAudioFile = path.join(root, 'test/fixtures/eudic-stub-audio.webm');
 const cueFile = { name: 'scene.srt', mimeType: 'text/plain', buffer: Buffer.from(
     '1\n00:00:00,000 --> 00:00:01,000\n<i>First &amp; last.</i>\n\n2\n00:00:01,000 --> 00:00:03,200\n<b>Go</b> again.\n\n'
 ) };
@@ -704,8 +705,9 @@ async function checkCaption(page, file, remote) {
 async function check(page, file, remote) {
     await page.route(/^https?:/, route => {
         // Emulate a directly opened DUFS video. All unrelated network calls stay offline.
-        if (route.request().url() === 'https://media.test/frame.webm') {
-            const body = fs.readFileSync(movie);
+        if (route.request().url() === 'https://media.test/frame.webm' || route.request().url() === 'https://media.test/frame-audio.webm') {
+            const body = fs.readFileSync(route.request().url().endsWith('frame-audio.webm')
+                ? path.join(root, 'test/fixtures/eudic-frame-audio.webm') : movie);
             const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range || '');
             const from = range ? Number(range[1]) : 0;
             const end = range && range[2] ? Math.min(body.length - 1, Number(range[2])) : body.length - 1;
@@ -739,6 +741,18 @@ async function check(page, file, remote) {
         };
     });
     await page.goto(pathToFileURL(path.join(root, file)).href);
+    // Existing selection/frame suites default to audio-checked too; stub only MediaRecorder capture
+    // so they exercise full Note + audio tag + noteMatches roundtrip without real-time recording cost.
+    const stubAudioB64 = fs.readFileSync(stubAudioFile).toString('base64');
+    await page.evaluate(async b64 => {
+        const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+        const blob = new Blob([bytes], { type: 'audio/webm' });
+        window.__realRecordClip = window.SvpEudicAudio.recordClip;
+        window.__useStubAudio = true;
+        window.SvpEudicAudio.recordClip = (src, start, end, options) => window.__useStubAudio
+            ? Promise.resolve({ blob, mimeType: 'audio/webm', duration: Math.max(0.05, end - start) })
+            : window.__realRecordClip(src, start, end, options);
+    }, stubAudioB64);
     if (remote) {
         await page.locator('#videoUrl').fill('https://media.test/frame.webm');
         await page.locator('#loadVideoUrl').click();
@@ -1159,6 +1173,7 @@ async function check(page, file, remote) {
     await page.locator('#eudicContextSubmit').click();
     await page.locator('#eudicContextOverlay').waitFor({ state: 'hidden' });
     assert.deepEqual(await page.evaluate(() => window.testBook.requests), ['GET word', 'POST word', 'GET word']);
+    await require('./test_eudic_audio_browser_cases').checkAudio(page, root);
     console.log(file + ' (' + (remote ? 'remote' : 'local') + ') frame preview, selection and publication passed');
 }
 

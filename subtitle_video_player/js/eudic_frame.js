@@ -244,14 +244,14 @@
         return canvas;
     }
 
-    function createPicker(box, submitText) {
+    function createPicker(box) {
         var include = box.querySelector('[data-frame="include"]');
         var preview = box.querySelector('img');
         var clock = box.querySelector('output');
         var slider = box.querySelector('[type=range]');
         var change = box.querySelector('[data-frame="change"]');
         var retry = box.querySelector('[data-frame="retry"]');
-        var textOnly = box.querySelector('[data-frame="text"]');
+        var removePicture = box.querySelector('[data-frame="remove"]');
         var message = box.querySelector('[role=status]');
         var caption = box.querySelector('[data-frame="caption"]');
         var captionLabel = caption.closest('label');
@@ -363,7 +363,7 @@
             lastError = error.name === 'SecurityError' ? '视频来源未允许读取画面' : error.message;
             setMessage(lastError);
             retry.hidden = !target;
-            textOnly.hidden = false;
+            removePicture.hidden = false;
         }
         function renderImage() {
             if (rendering) return rendering;
@@ -396,7 +396,7 @@
                         clock.textContent = Math.floor(ms / 60000) + ':' + String(Math.floor(ms / 1000) % 60).padStart(2, '0')
                             + '.' + String(ms % 1000).padStart(3, '0');
                         retry.hidden = true;
-                        textOnly.hidden = true;
+                        removePicture.hidden = true;
                         setMessage('');
                     } catch (error) {
                         if (currentRevision !== revision || frame !== currentFrame || !include.checked || !source) continue;
@@ -445,7 +445,7 @@
             invalidate();
             hideHelp();
             retry.hidden = true;
-            textOnly.hidden = true;
+            removePicture.hidden = true;
             change.hidden = !include.checked || !target;
             caption.disabled = !include.checked;
             captionLabel.setAttribute('aria-disabled', String(!include.checked));
@@ -517,20 +517,20 @@
         slider.addEventListener('change', refresh);
         caption.addEventListener('change', function () { invalidate(); scheduleRender(0); });
         retry.addEventListener('click', refresh);
-        textOnly.addEventListener('click', function () {
+        // 只取消勾选画面、保留弹窗和音频状态，由主按钮统一提交，避免一键误触发提交。
+        removePicture.addEventListener('click', function () {
             include.checked = false;
             refresh();
-            submitText();
         });
         async function imageForSubmit() {
             while (source && include.checked) {
                 if (framePending) { await framePending; continue; }
-                if (!frame) throw new Error(lastError || '截图尚未就绪，请重试截图或选择仅添加文字');
+                if (!frame) throw new Error(lastError || '截图尚未就绪，请重试截图或取消“附上画面”');
                 clearTimeout(renderTimer);
                 renderTimer = null;
                 await renderImage();
                 if (framePending || renderedRevision !== revision) continue;
-                if (!blob) throw new Error(lastError || '截图尚未就绪，请重试截图或选择仅添加文字');
+                if (!blob) throw new Error(lastError || '截图尚未就绪，请重试截图或取消“附上画面”');
                 return blob;
             }
             return null;

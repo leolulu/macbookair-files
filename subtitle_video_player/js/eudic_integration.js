@@ -374,8 +374,18 @@
             requestOptions.headers['Content-Type'] = 'application/json';
         }
 
+        var bodyByteLength = 0;
+        if (typeof requestOptions.body === 'string') {
+            bodyByteLength = typeof TextEncoder === 'function'
+                ? new TextEncoder().encode(requestOptions.body).length
+                : requestOptions.body.length;
+        }
+        // 长句内联音频会显著增大 Note 体积，超出 256KB 时按体积放宽写入超时（仍设上限）。
+        var timeoutMs = bodyByteLength > 256 * 1024
+            ? Math.min(300000, Math.max(20000, 25000 + bodyByteLength / 40))
+            : 20000;
         var controller = new AbortController();
-        var timer = setTimeout(function () { controller.abort(); }, 20000);
+        var timer = setTimeout(function () { controller.abort(); }, timeoutMs);
         var response, text;
         try {
             response = await getFetch(fetchImpl)(API_BASE_URL + path, Object.assign({}, requestOptions, { signal: controller.signal }));
@@ -396,12 +406,14 @@
         }
 
         if (!response.ok) {
-            var code = response.status === 401 || response.status === 403
+            var code = response.status === 401
                 ? 'authorization_failed'
-                : 'http_error';
+                : (response.status === 403 ? 'rate_limited' : 'http_error');
             var message = code === 'authorization_failed'
                 ? '欧路认证密钥无效或已失效'
-                : '欧路词典请求失败（HTTP ' + response.status + '）';
+                : (code === 'rate_limited'
+                    ? '欧路词典请求过于频繁（触发接口限流），请稍后再试'
+                    : '欧路词典请求失败（HTTP ' + response.status + '）');
             throw new EudicApiError(code, message, response.status);
         }
         return payload;
@@ -490,24 +502,75 @@
         return text.replace(/\r\n?/g, '\n').replace(/&(?:nbsp|#0*160|#x0*a0);|\u00a0/gi, ' ').trim();
     }
 
+    // 欧路回读的 meta files 中，meta.comment 内会再存一份笔记字符串（包含 } 与 -->）。
+    // 按字符串转义感知的平衡大括号扫描 JSON 边界，避免非贪婪正则提前截断 JSON。
+    function extractMetaFilesBlock(text) {
+        var prefixMatch = /^<!--meta files(?=\s|$)/.exec(text);
+        if (!prefixMatch) return null;
+        var index = prefixMatch[0].length;
+        while (index < text.length && /\s/.test(text.charAt(index))) index += 1;
+        if (text.charAt(index) !== '{') return null;
+        var start = index, depth = 0, inString = false, escaped = false;
+        for (; index < text.length; index += 1) {
+            var ch = text.charAt(index);
+            if (inString) {
+                if (escaped) escaped = false;
+                else if (ch === '\\') escaped = true;
+                else if (ch === '"') inString = false;
+            } else if (ch === '"') {
+                inString = true;
+            } else if (ch === '{') {
+                depth += 1;
+            } else if (ch === '}') {
+                depth -= 1;
+                if (depth === 0) {
+                    index += 1;
+                    while (index < text.length && /\s/.test(text.charAt(index))) index += 1;
+                    if (text.slice(index, index + 3) !== '-->') return null;
+                    return { jsonText: text.slice(start, index), body: text.slice(index + 3) };
+                }
+            }
+        }
+        return null;
+    }
+
+    var INLINE_AUDIO_TAG_PATTERN = /(?:<p[^>]*>[ \t\r\n]*)?<audio\b[^>]*?(?:\/>(?:[ \t\r\n]*<\/p>)?|>(?:(?!<\/?audio\b)[\s\S])*?<\/audio\s*>[ \t\r\n]*(?:<\/p>)?)(?:[ \t]*(?:\r?\n))?/gi;
+
+    function stripInlineAudios(bodyText) {
+        var audioBase64 = [];
+        var cleaned = String(bodyText || '').replace(INLINE_AUDIO_TAG_PATTERN, function (fullTag) {
+            var srcMatch = /\bsrc\s*=\s*"([^"]*)"/i.exec(fullTag) || /\bsrc\s*=\s*'([^']*)'/i.exec(fullTag);
+            var source = srcMatch ? srcMatch[1].trim() : '';
+            if (!source.toLowerCase().startsWith('data:audio/')) {
+                return fullTag;
+            }
+            var commaIndex = source.indexOf(',');
+            var encoded = (commaIndex >= 0 ? source.slice(commaIndex + 1) : '').replace(/\s+/g, '');
+            if (encoded) audioBase64.push(encoded);
+            return '';
+        });
+        return { text: cleaned, audioSources: audioBase64 };
+    }
+
     function noteContentForMatch(rawNote) {
-        var text = normalizeNote(String(rawNote || ''));
+        var raw = String(rawNote || '').replace(/\r\n?/g, '\n').trim();
         var imageCount = 0;
-        if (text.startsWith('<!--meta files ')) {
-            var metadata = /^<!--meta files\s+(\{[\s\S]*?\})\s*-->([\s\S]*)$/.exec(text);
-            var fields;
-            try { fields = metadata && JSON.parse(metadata[1]); } catch (error) { }
-            if (!fields || (fields.image_list != null && !Array.isArray(fields.image_list))) {
+        if (raw.startsWith('<!--meta files')) {
+            var metadata = extractMetaFilesBlock(raw);
+            var fields = null;
+            try { fields = metadata && JSON.parse(metadata.jsonText); } catch (error) { }
+            if (!metadata || !fields || (fields.image_list != null && !Array.isArray(fields.image_list))) {
                 throw new EudicApiError('invalid_response', '欧路笔记的图片信息无法核对');
             }
             imageCount = fields.image_list ? fields.image_list.length : 0;
-            text = metadata[2];
+            raw = metadata.body;
         }
-        text = text.replace(/<img\b[^>]*>/gi, function () {
+        var strippedAudio = stripInlineAudios(raw);
+        raw = strippedAudio.text.replace(/<img\b[^>]*>/gi, function () {
             imageCount += 1;
             return '';
         });
-        return { text: normalizeNote(text), imageCount: imageCount };
+        return { text: normalizeNote(raw), imageCount: imageCount, audioSources: strippedAudio.audioSources };
     }
 
     async function noteMatches(authorization, word, note, fetchImpl) {
@@ -528,8 +591,11 @@
         var expected = noteContentForMatch(note);
         var actual = noteContentForMatch(payload.data.note || '');
         // The server may move inline images into image_list or normalize their
-        // serialization. Confirm the text and image presence, not base64 bytes.
-        return actual.text === expected.text && actual.imageCount >= expected.imageCount;
+        // serialization. Confirm text and image presence, and verify inline audio bytes.
+        var audioConfirmed = expected.audioSources.every(function (encoded) {
+            return actual.audioSources.indexOf(encoded) !== -1;
+        });
+        return actual.text === expected.text && actual.imageCount >= expected.imageCount && audioConfirmed;
     }
 
     async function ensureWritten(check, write, label, checkFirst) {
@@ -547,18 +613,40 @@
         });
     }
 
-    async function buildImageNote(note, image) {
-        if (!image || !image.size || image.type !== 'image/jpeg') {
-            throw new EudicApiError('invalid_image', '截图格式无效，请重试截图');
+    function normalizeAudioDataUrl(value) {
+        var match = /^data:(audio\/[a-z0-9.+-]+)(?:;[a-z0-9=._-]+)*;base64,([A-Za-z0-9+/=\s]+)$/i.exec(String(value || '').trim());
+        if (!match) return null;
+        var base64 = match[2].replace(/\s+/g, '');
+        if (!base64 || base64.length < 4 || base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) {
+            return null;
         }
-        var bytes = new Uint8Array(await image.arrayBuffer());
-        var binary = '';
-        for (var offset = 0; offset < bytes.length; offset += 8192) {
-            binary += String.fromCharCode.apply(null, bytes.subarray(offset, offset + 8192));
+        return 'data:' + match[1].toLowerCase() + ';base64,' + base64;
+    }
+
+    async function buildMediaNote(note, image, audioDataUrl) {
+        var imageTag = '', audioTag = '';
+        if (image) {
+            if (!image.size || image.type !== 'image/jpeg') {
+                throw new EudicApiError('invalid_image', '截图格式无效，请重试截图');
+            }
+            var bytes = new Uint8Array(await image.arrayBuffer());
+            var binary = '';
+            for (var offset = 0; offset < bytes.length; offset += 8192) {
+                binary += String.fromCharCode.apply(null, bytes.subarray(offset, offset + 8192));
+            }
+            imageTag = '<img src="data:' + image.type + ';base64,' + btoa(binary) + '" alt="视频画面">';
         }
-        var imageTag = '<img src="data:' + image.type + ';base64,' + btoa(binary) + '" alt="视频画面">';
-        var text = String(note || '').trim().replace(/&/g, '&amp;').replace(/</g, '&lt;');
-        return [text, imageTag].filter(Boolean).join('\n');
+        if (audioDataUrl) {
+            var normalizedAudio = normalizeAudioDataUrl(audioDataUrl);
+            if (!normalizedAudio) {
+                throw new EudicApiError('invalid_audio', '音频格式无效，请重试音频');
+            }
+            audioTag = '<p><audio controls src="' + normalizedAudio + '"></audio></p>';
+        }
+        var text = (imageTag || audioTag)
+            ? String(note || '').trim().replace(/&/g, '&amp;').replace(/</g, '&lt;')
+            : String(note || '');
+        return [text, imageTag, audioTag].filter(Boolean).join('\n');
     }
 
     async function submitWord(options) {
@@ -576,10 +664,9 @@
         var checkWord = function () { return getWord(authorization, word, options.fetchImpl); };
         var existingWord = await withRetries(checkWord);
         if (existingWord) return { status: 'duplicate', word: word };
-        var note = String(options.note || '');
-        if (options.getImage) {
-            note = await buildImageNote(note, await options.getImage());
-        }
+        var image = options.getImage ? await options.getImage() : null;
+        var audioDataUrl = options.getAudio ? await options.getAudio() : null;
+        var note = await buildMediaNote(options.note, image, audioDataUrl);
         var sameDraft = state.word === word && state.note === note;
         var noteConfirmed = sameDraft && state.noteConfirmed;
         Object.assign(state, { noteConfirmed: noteConfirmed, word: word, note: note });
@@ -614,6 +701,8 @@
         formatCurrentLine: formatCurrentLine,
         buildNote: buildNote,
         buildNoteFromContext: buildNoteFromContext,
+        buildMediaNote: buildMediaNote,
+        noteContentForMatch: noteContentForMatch,
         normalizeContextLine: flattenContextLine,
         isWordPayloadPresent: isWordPayloadPresent,
         validateAuthorization: validateAuthorization,
