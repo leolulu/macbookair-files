@@ -9,7 +9,7 @@
 - 递归扫描目录中的 `.crypto` 文件，并按文件内容识别无后缀或改了后缀的 Encrypto 容器，自动为其补上 `.crypto` 后缀后处理。
 - 每个文件自动读取 Encrypto 密码提示并查询卡片密码。
 - 默认把解密结果保存到对应 `.crypto` 文件旁边。
-- 保留所有 `.crypto` 源文件。
+- 默认保留所有 `.crypto` 源文件；使用 `--delete-source` 时，解密并保存成功的源文件会移入 Windows 回收站（可还原）。
 - 保留源目录的相对子目录结构。
 - 默认跳过已有输出，避免覆盖。
 - 使用 `--overwrite` 时自动确认覆盖。
@@ -36,7 +36,7 @@
 
 Windows 版 Encrypto 依靠 `.crypto` 后缀进入解密模式。目录模式下，脚本除了收集 `.crypto` 文件，还会检查其他文件的内容：符合 Encrypto 容器特征（文件头 `MPE1` 及尾部目录定位结构）的文件，会自动在原文件名末尾追加 `.crypto`（例如 `example` 改为 `example.crypto`），随后按普通 `.crypto` 文件走统一的解密流程。
 
-- 改名只增加后缀，不修改文件内容、不改变所在子目录；改名后的 `.crypto` 文件和手动改名的文件一样，解密完成后保留在原地作为源文件。
+- 改名只增加后缀，不修改文件内容、不改变所在子目录；改名后的 `.crypto` 文件和手动改名的文件一样，解密完成后默认保留在原地作为源文件（指定 `--delete-source` 且解密成功时移入回收站）。
 - 如果同目录已存在同名 `<原名>.crypto`，脚本不会覆盖，会跳过该文件并在日志中记录警告，请人工确认是否为重复文件。
 - 不符合 Encrypto 容器结构的普通无后缀文件（如 `README`、`LICENSE`）或其他后缀文件保持原样，不会被改名。
 - 输入为单个文件时识别规则一致：符合 Encrypto 容器特征的非 `.crypto` 文件也会自动追加 `.crypto` 后处理；若同名 `<原名>.crypto` 已存在（抛 `FileExistsError`）或内容不符合 Encrypto 特征（抛 `ValueError`），则直接报错退出，不会静默跳过或覆盖文件。
@@ -81,6 +81,21 @@ uv run .\encrypto_batch_decrypt.py "C:\待解密" "D:\已解密"
 ```powershell
 uv run .\encrypto_batch_decrypt.py "C:\待解密" --overwrite
 ```
+
+### 解密成功后删除原文件（移入回收站）
+
+```powershell
+uv run .\encrypto_batch_decrypt.py "C:\待解密" --delete-source
+```
+
+也可以使用等价别名 `--recycle-source`。
+
+行为规则：
+
+- 只有 Encrypto 显示完成界面且输出文件确认存在（记录为 `OK`）后，脚本才把该文件的源 `.crypto` 文件移入 Windows 系统回收站，可在回收站里还原，不做永久删除。
+- `SKIP`（输出已存在跳过）和 `FAILED`（解密或保存失败）的源文件全部保留不动；本次自动改名得到的 `<原名>.crypto` 在解密成功后同样作为源文件移入回收站。
+- 正常流程下先关闭当前文件的 Encrypto 窗口再执行回收，减少源文件句柄占用导致的移动失败（与 `--keep-open` 同时使用且保留最后一个窗口时，回收仍会尝试执行）。
+- 如果移入回收站失败（例如文件被其他程序占用、所在磁盘或网络位置不支持回收站、路径超出系统限制等），脚本不会改为永久删除，只记录警告并保留源文件，该文件仍保持 `OK` 状态且不影响退出码。
 
 ### 完成后保留 Encrypto 窗口
 
@@ -169,6 +184,7 @@ encrypto-batch.log
 
 ```text
 OK      解密并保存成功
+Source moved to Recycle Bin  解密成功后源文件已移入回收站（仅 --delete-source）
 SKIP    输出已经存在
 FAILED  当前文件失败，脚本继续处理后续文件
 Closed Encrypto  Encrypto 已在批次结束后关闭
@@ -179,7 +195,7 @@ Closed Encrypto  Encrypto 已在批次结束后关闭
 - 运行期间不要手动操作 Encrypto 的密码框、按钮或保存窗口。
 - 目录扫描会处理 `.crypto` 文件，以及经内容识别确认的非 `.crypto` Encrypto 容器（后者先追加 `.crypto` 后缀）；其他文件会被忽略，目标 `<原名>.crypto` 已存在时跳过并记录警告。
 - 脚本依赖 Encrypto 1.0.1 当前暴露的 UI Automation 控件 ID。
-- `--overwrite` 会替换已有的解密输出；`.crypto` 源文件始终保留。
+- `--overwrite` 会替换已有的解密输出；不加 `--delete-source` 时 `.crypto` 源文件始终保留。
 - 如果 Encrypto 安装在其他位置，使用 `--encrypto` 指定：
 
   ```powershell

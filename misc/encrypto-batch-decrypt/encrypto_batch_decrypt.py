@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import getpass
 import json
 import logging
@@ -12,6 +13,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+from ctypes import wintypes
 from pathlib import Path
 
 import psutil
@@ -150,6 +152,49 @@ def output_path(source_root: Path, encrypted: Path, output_root: Path) -> Path:
     relative = Path(relative)
     plain_name = relative.name[: -len(".crypto")]
     return output_root / relative.parent / plain_name
+
+
+def recycle_file(source: Path) -> None:
+    """Move a file to the Windows Recycle Bin without any permanent-delete fallback."""
+    if sys.platform != "win32":
+        raise RuntimeError("Moving files to the Recycle Bin is only supported on Windows")
+    if not source.exists():
+        raise FileNotFoundError(f"Source file to recycle does not exist: {source}")
+
+    class SHFILEOPSTRUCTW(ctypes.Structure):
+        _fields_ = [
+            ("hwnd", wintypes.HWND),
+            ("wFunc", wintypes.UINT),
+            ("pFrom", wintypes.LPCWSTR),
+            ("pTo", wintypes.LPCWSTR),
+            ("fFlags", wintypes.USHORT),
+            ("fAnyOperationsAborted", wintypes.BOOL),
+            ("hNameMappings", ctypes.c_void_p),
+            ("lpszProgressTitle", wintypes.LPCWSTR),
+        ]
+
+    fo_delete = 0x0003
+    fof_allowundo = 0x0040
+    fof_noconfirmation = 0x0010
+    fof_silent = 0x0004
+    fof_noerrorui = 0x0400
+
+    op = SHFILEOPSTRUCTW()
+    op.hwnd = None
+    op.wFunc = fo_delete
+    op.pFrom = str(source.resolve()) + "\0"
+    op.pTo = None
+    op.fFlags = fof_allowundo | fof_noconfirmation | fof_silent | fof_noerrorui
+
+    shell32 = ctypes.windll.shell32
+    shell32.SHFileOperationW.argtypes = [ctypes.POINTER(SHFILEOPSTRUCTW)]
+    shell32.SHFileOperationW.restype = wintypes.INT
+    result = shell32.SHFileOperationW(ctypes.byref(op))
+    if result != 0 or op.fAnyOperationsAborted or source.exists():
+        raise OSError(
+            f"Failed to move file to Recycle Bin: {source} "
+            f"(code={result}, aborted={bool(op.fAnyOperationsAborted)}, still_exists={source.exists()})"
+        )
 
 
 def launch_file(exe: Path, encrypted: Path) -> subprocess.Popen[bytes]:
@@ -646,6 +691,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--overwrite", action="store_true", help="Overwrite an existing output file")
     parser.add_argument("--keep-open", action="store_true", help="Leave Encrypto open after the batch finishes")
     parser.add_argument(
+        "--delete-source",
+        "--recycle-source",
+        dest="delete_source",
+        action="store_true",
+        help="Move each source .crypto file to the Windows Recycle Bin after it is decrypted and saved",
+    )
+    parser.add_argument(
         "--password-source",
         choices=("prompt", "ygocdb"),
         default="ygocdb",
@@ -712,6 +764,7 @@ def main() -> int:
                 encrypted,
                 destination.parent,
             )
+            decrypted = False
             try:
                 close_running_encrypto_windows()
                 launch_file(args.encrypto, encrypted)
@@ -731,6 +784,7 @@ def main() -> int:
                     args.overwrite,
                 )
                 logging.info("[%d/%d] OK %s", index, len(files), actual_destination)
+                decrypted = True
             except FileExistsError as error:
                 logging.info("[%d/%d] SKIP exists: %s", index, len(files), error.filename or error)
             except Exception:
@@ -740,6 +794,18 @@ def main() -> int:
                 if window is not None and (not args.keep_open or index < len(files)):
                     close_encrypto(window)
                     window = None
+            if decrypted and args.delete_source:
+                try:
+                    recycle_file(encrypted)
+                    logging.info("[%d/%d] Source moved to Recycle Bin: %s", index, len(files), encrypted)
+                except Exception as error:
+                    logging.warning(
+                        "[%d/%d] Decrypted output is saved, but failed to move source to Recycle Bin (%s): %s",
+                        index,
+                        len(files),
+                        encrypted,
+                        error,
+                    )
         return 1 if failures else 0
     finally:
         if window is not None and not args.keep_open:
