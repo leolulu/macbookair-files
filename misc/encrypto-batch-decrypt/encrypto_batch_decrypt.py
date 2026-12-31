@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import struct
 import subprocess
 import sys
 import time
@@ -21,6 +22,8 @@ from pywinauto.keyboard import send_keys
 ENCRYPTO_EXE = Path(r"C:\Program Files\Encrypto\Encrypto.exe")
 LOG_NAME = "encrypto-batch.log"
 YGOCDB_SEARCH_URL = "https://ygocdb.com/api/v0/?search={}"
+ENCRYPTO_MAGIC = b"MPE1"
+ENCRYPTO_MIN_LOCATOR_SIZE = 70
 
 
 def configure_logging(log_path: Path) -> None:
@@ -35,14 +38,111 @@ def configure_logging(log_path: Path) -> None:
     )
 
 
+def looks_like_encrypto(source: Path) -> bool:
+    """Identify an Encrypto container by its MPE1 magic and trailer locator structure."""
+    try:
+        with source.open("rb") as stream:
+            stream.seek(0, os.SEEK_END)
+            size = stream.tell()
+            if size < len(ENCRYPTO_MAGIC) + ENCRYPTO_MIN_LOCATOR_SIZE:
+                return False
+            stream.seek(0)
+            if stream.read(len(ENCRYPTO_MAGIC)) != ENCRYPTO_MAGIC:
+                return False
+
+            stream.seek(size - 8)
+            tail = stream.read(8)
+            if len(tail) != 8 or tail[:4] != b"DLSZ":
+                return False
+            (locator_size,) = struct.unpack("<I", tail[4:])
+            if locator_size < ENCRYPTO_MIN_LOCATOR_SIZE or locator_size > size - len(ENCRYPTO_MAGIC):
+                return False
+
+            stream.seek(size - locator_size)
+            locator = stream.read(locator_size)
+            if len(locator) != locator_size:
+                return False
+    except OSError:
+        return False
+
+    if locator[0:4] != b"HLCT" or locator[4:8] != b"DLVR":
+        return False
+    if struct.unpack_from("<I", locator, 8)[0] > 0x00000100:
+        return False
+    if locator[12:16] != b"DLCT" or locator[48:52] != b"DFLG":
+        return False
+    (flags,) = struct.unpack_from("<I", locator, 52)
+    if ((flags >> 8) & 0xFF) not in (1, 2, 3):
+        return False
+
+    pos = 56
+    if flags & 0x08:
+        if locator[pos : pos + 4] != b"DHMC":
+            return False
+        pos += 4 + 32
+    if flags & 0x03:
+        if locator[pos : pos + 4] != b"MSLT":
+            return False
+        pos += 4 + 16
+    if locator[pos : pos + 4] == b"PRWV":
+        if pos + 8 > len(locator):
+            return False
+        (preview_size,) = struct.unpack_from("<I", locator, pos + 4)
+        pos += 8 + preview_size
+    if pos + 6 > len(locator) or locator[pos : pos + 4] != b"PSHN":
+        return False
+    (hint_size,) = struct.unpack_from("<H", locator, pos + 4)
+    pos += 6
+    if pos + hint_size != locator_size - 8:
+        return False
+    try:
+        locator[pos : pos + hint_size].decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
 def crypto_files(source: Path) -> list[Path]:
     if source.is_file():
-        if source.suffix.lower() != ".crypto":
-            raise ValueError(f"Input is not a .crypto file: {source}")
-        return [source]
+        if source.suffix.lower() == ".crypto":
+            return [source]
+        if not looks_like_encrypto(source):
+            raise ValueError(f"Input is not a .crypto file or recognized Encrypto container: {source}")
+        target = source.with_name(f"{source.name}.crypto")
+        if target.exists():
+            raise FileExistsError(f"Rename target already exists: {target}")
+        renamed = source.rename(target)
+        logging.info("Renamed Encrypto file: %s -> %s", source, renamed)
+        return [renamed]
     if not source.is_dir():
         raise FileNotFoundError(source)
-    return sorted(p for p in source.rglob("*") if p.is_file() and p.suffix.lower() == ".crypto")
+
+    files: list[Path] = []
+    candidates: list[Path] = []
+    for path in source.rglob("*"):
+        if not path.is_file():
+            continue
+        if path.suffix.lower() == ".crypto":
+            files.append(path)
+        else:
+            candidates.append(path)
+
+    for path in sorted(candidates):
+        if not looks_like_encrypto(path):
+            continue
+        target = path.with_name(f"{path.name}.crypto")
+        if target.exists():
+            logging.warning("Skip renaming Encrypto file %s: target already exists (%s)", path, target)
+            continue
+        try:
+            renamed = path.rename(target)
+        except OSError as error:
+            logging.warning("Failed to rename Encrypto file %s to %s: %s", path, target, error)
+            continue
+        logging.info("Renamed Encrypto file: %s -> %s", path, renamed)
+        files.append(renamed)
+
+    return sorted(files)
 
 
 def output_path(source_root: Path, encrypted: Path, output_root: Path) -> Path:
@@ -531,7 +631,11 @@ def decrypt_one(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Batch-decrypt Encrypto .crypto files through Windows UI Automation")
-    parser.add_argument("source", type=Path, help="A .crypto file or a directory containing .crypto files")
+    parser.add_argument(
+        "source",
+        type=Path,
+        help="An Encrypto file or a directory of Encrypto files (recognized non-.crypto inputs are renamed to .crypto)",
+    )
     parser.add_argument(
         "output",
         type=Path,
@@ -560,7 +664,15 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     source = args.source.resolve()
+    if not source.exists():
+        raise FileNotFoundError(source)
+    source_is_file = source.is_file()
+    log_root = source.parent if source_is_file else source
+    configure_logging(log_root / LOG_NAME)
+
     files = crypto_files(source)
+    if source_is_file and files:
+        source = files[0]
     if not files:
         print(f"No .crypto files found under {source}", file=sys.stderr)
         return 2
@@ -568,8 +680,6 @@ def main() -> int:
         print(f"Encrypto executable not found: {args.encrypto}", file=sys.stderr)
         return 2
 
-    log_root = source.parent if source.is_file() else source
-    configure_logging(log_root / LOG_NAME)
     logging.info("Found %d encrypted file(s)", len(files))
 
     window = None

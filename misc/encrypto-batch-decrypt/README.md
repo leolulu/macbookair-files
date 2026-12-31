@@ -6,7 +6,7 @@
 
 ## 功能
 
-- 递归扫描目录中的 `.crypto` 文件。
+- 递归扫描目录中的 `.crypto` 文件，并按文件内容识别无后缀或改了后缀的 Encrypto 容器，自动为其补上 `.crypto` 后缀后处理。
 - 每个文件自动读取 Encrypto 密码提示并查询卡片密码。
 - 默认把解密结果保存到对应 `.crypto` 文件旁边。
 - 保留所有 `.crypto` 源文件。
@@ -32,18 +32,21 @@
 
 ## 使用方法
 
-### 无后缀文件先改名
+### 无后缀文件自动识别与改名
 
-Encrypto 依靠 `.crypto` 后缀识别解密模式。待解密文件没有后缀时，必须先给文件名添加 `.crypto`，再交给脚本处理；不要把无后缀文件直接作为输入。
+Windows 版 Encrypto 依靠 `.crypto` 后缀进入解密模式。目录模式下，脚本除了收集 `.crypto` 文件，还会检查其他文件的内容：符合 Encrypto 容器特征（文件头 `MPE1` 及尾部目录定位结构）的文件，会自动在原文件名末尾追加 `.crypto`（例如 `example` 改为 `example.crypto`），随后按普通 `.crypto` 文件走统一的解密流程。
 
-例如：
+- 改名只增加后缀，不修改文件内容、不改变所在子目录；改名后的 `.crypto` 文件和手动改名的文件一样，解密完成后保留在原地作为源文件。
+- 如果同目录已存在同名 `<原名>.crypto`，脚本不会覆盖，会跳过该文件并在日志中记录警告，请人工确认是否为重复文件。
+- 不符合 Encrypto 容器结构的普通无后缀文件（如 `README`、`LICENSE`）或其他后缀文件保持原样，不会被改名。
+- 输入为单个文件时识别规则一致：符合 Encrypto 容器特征的非 `.crypto` 文件也会自动追加 `.crypto` 后处理；若同名 `<原名>.crypto` 已存在（抛 `FileExistsError`）或内容不符合 Encrypto 特征（抛 `ValueError`），则直接报错退出，不会静默跳过或覆盖文件。
+
+手动改名后处理单个文件的用法保持不变：
 
 ```powershell
 Rename-Item -LiteralPath "C:\待解密\example" -NewName "example.crypto"
 uv run .\encrypto_batch_decrypt.py "C:\待解密\example.crypto"
 ```
-
-批量改名之前应先确认目录中不存在同名 `.crypto` 文件，避免名称冲突。
 
 ### 批量处理目录
 
@@ -174,7 +177,7 @@ Closed Encrypto  Encrypto 已在批次结束后关闭
 ## 注意事项
 
 - 运行期间不要手动操作 Encrypto 的密码框、按钮或保存窗口。
-- 目录扫描只处理 `.crypto` 文件，其他扩展名会被忽略。
+- 目录扫描会处理 `.crypto` 文件，以及经内容识别确认的非 `.crypto` Encrypto 容器（后者先追加 `.crypto` 后缀）；其他文件会被忽略，目标 `<原名>.crypto` 已存在时跳过并记录警告。
 - 脚本依赖 Encrypto 1.0.1 当前暴露的 UI Automation 控件 ID。
 - `--overwrite` 会替换已有的解密输出；`.crypto` 源文件始终保留。
 - 如果 Encrypto 安装在其他位置，使用 `--encrypto` 指定：
