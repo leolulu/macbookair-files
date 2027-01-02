@@ -410,7 +410,8 @@
         #caption {
             position: absolute;
             left: 20px;
-            max-width: 80%;
+            max-width: 95%;
+            width: max-content;
             bottom: 6%;
             color: #FFFFFF;
             text-align: center;
@@ -419,6 +420,9 @@
             font-weight: 400;
             line-height: 33px;
             display: none;
+            z-index: 1;
+            cursor: move;
+            user-select: none;
         }
 
         .video_container {
@@ -750,6 +754,7 @@
             top: 70%;
             left: 25%;
             background-color: #365881;
+            z-index: 0;
         }
 
         #resizable-shade .ui-resizable-e,
@@ -5414,6 +5419,9 @@
                 }], videoDuration);
             }
 
+            var captionPosition = null;
+            var isCaptionDragging = false;
+
             function centerCaption(spanLastLeft = 0) {
                 var div = document.querySelector(".video_container")
                 var span = document.querySelector('#caption');
@@ -5421,7 +5429,7 @@
                 var divWidth = div.offsetWidth;
                 var spanWidth = span.offsetWidth;
                 var leftPosition = (divWidth - spanWidth) / 2;
-                if (leftPosition > 0 && (Math.abs(parseFloat(window.getComputedStyle(span).left) - leftPosition) > 10)) {
+                if (leftPosition > 0 && (Math.abs(parseFloat(window.getComputedStyle(span).left) - leftPosition) > 1)) {
                     span.style.left = leftPosition + 'px';
                 }
 
@@ -5433,10 +5441,51 @@
                 }
             }
 
+            function clampCaptionLeftTop(left, top, captionRect, containerRect) {
+                var horizontalMargin = containerRect.width * 0.025;
+                return {
+                    left: Math.max(horizontalMargin, Math.min(left, containerRect.width - horizontalMargin - captionRect.width)),
+                    top: Math.max(0, Math.min(top, containerRect.height - captionRect.height))
+                };
+            }
+
+            function clampCaptionWhileDragging() {
+                var span = document.querySelector('#caption');
+                var containerRect = document.querySelector(".video_container").getBoundingClientRect();
+                var spanRect = span.getBoundingClientRect();
+                var position = clampCaptionLeftTop(parseFloat(span.style.left) || 0, parseFloat(span.style.top) || 0, spanRect, containerRect);
+                span.style.left = position.left + 'px';
+                span.style.top = position.top + 'px';
+            }
+
+            function layoutCustomCaption() {
+                if (!captionPosition || isCaptionDragging) return;
+                var container = document.querySelector(".video_container");
+                var span = document.querySelector('#caption');
+                var containerRect = container.getBoundingClientRect();
+                var containerWidth = containerRect.width;
+                var containerHeight = containerRect.height;
+                if (!containerWidth || !containerHeight) return;
+                var centerX = captionPosition.x * containerWidth;
+                var centerY = captionPosition.y * containerHeight;
+                var maxWidth = containerWidth * 0.95;
+                span.style.maxWidth = maxWidth + 'px';
+                var spanRect = span.getBoundingClientRect();
+                if (!spanRect.width || !spanRect.height) return;
+                var position = clampCaptionLeftTop(centerX - spanRect.width / 2, centerY - spanRect.height / 2, spanRect, containerRect);
+                span.style.left = position.left + 'px';
+                span.style.top = position.top + 'px';
+            }
+
             document.getElementById('toggleCaptionDisplay').addEventListener('change', function () {
                 var span = document.getElementById('caption');
                 if (this.checked) {
                     span.style.display = 'inline';
+                    if (captionPosition) {
+                        layoutCustomCaption();
+                    } else {
+                        centerCaption();
+                    }
                 } else {
                     span.style.display = 'none';
                 }
@@ -5564,7 +5613,15 @@
                     captionSup.setAttribute("data-resized", true);
                 }
 
-                centerCaption()
+                if (!isCaptionDragging) {
+                    if (captionPosition) {
+                        layoutCustomCaption();
+                    } else {
+                        centerCaption();
+                    }
+                } else {
+                    clampCaptionWhileDragging();
+                }
 
                 document.querySelectorAll('.subtitle-word').forEach(function (span) {
                     let start = parseFloat(span.getAttribute('data-start'));
@@ -7534,6 +7591,44 @@
             $("#resizable-shade").draggable({
                 containment: ".video_container"
             });
+            $("#caption").draggable({
+                containment: ".video_container",
+                start: function () {
+                    isCaptionDragging = true;
+                    var containerRect = document.querySelector(".video_container").getBoundingClientRect();
+                    var captionRect = this.getBoundingClientRect();
+                    this.style.left = (captionRect.left - containerRect.left) + "px";
+                    this.style.top = (captionRect.top - containerRect.top) + "px";
+                    this.style.bottom = "auto";
+                },
+                drag: function (event, ui) {
+                    var containerRect = document.querySelector(".video_container").getBoundingClientRect();
+                    var position = clampCaptionLeftTop(ui.position.left, ui.position.top, this.getBoundingClientRect(), containerRect);
+                    ui.position.left = position.left;
+                    ui.position.top = position.top;
+                },
+                stop: function () {
+                    isCaptionDragging = false;
+                    var containerRect = document.querySelector(".video_container").getBoundingClientRect();
+                    var captionRect = this.getBoundingClientRect();
+                    captionPosition = {
+                        x: Math.max(0, Math.min(1, (captionRect.left + captionRect.width / 2 - containerRect.left) / containerRect.width)),
+                        y: Math.max(0, Math.min(1, (captionRect.top + captionRect.height / 2 - containerRect.top) / containerRect.height))
+                    };
+                    layoutCustomCaption();
+                }
+            });
+
+            if (typeof ResizeObserver === 'function') {
+                new ResizeObserver(function () {
+                    if (isCaptionDragging) return;
+                    if (captionPosition) {
+                        layoutCustomCaption();
+                    } else {
+                        centerCaption();
+                    }
+                }).observe(document.querySelector(".video_container"));
+            }
 
             var FOCUS_VIDEO_DELAY_MS = 5000;
             var FOCUS_BLOCKER_AI_CHAT = 'ai-chat';
