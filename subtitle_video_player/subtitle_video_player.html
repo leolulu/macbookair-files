@@ -752,11 +752,21 @@
             background-color: #365881;
         }
 
+        #resizable-shade .ui-resizable-e,
+        #resizable-shade .ui-resizable-ne {
+            right: 0;
+        }
+
+        #resizable-shade .ui-resizable-s,
+        #resizable-shade .ui-resizable-sw {
+            bottom: 0;
+        }
+
         .ui-resizable-se-adjust-position {
             width: 9px;
             height: 9px;
-            right: -5px;
-            bottom: -5px;
+            right: 0;
+            bottom: 0;
         }
 
         #videoFocusStatus {
@@ -7521,7 +7531,9 @@
                 },
                 containment: ".video_container"
             });
-            $("#resizable-shade").draggable();
+            $("#resizable-shade").draggable({
+                containment: ".video_container"
+            });
 
             var FOCUS_VIDEO_DELAY_MS = 5000;
             var FOCUS_BLOCKER_AI_CHAT = 'ai-chat';
